@@ -1615,11 +1615,7 @@ def _argamassa_pdf_flowables(df_base: pd.DataFrame, styles, largura_util: float)
         "DAM = maior diferença absoluta entre resistência individual e média da série; "
         "(*) valor desconsiderado no recálculo. Valores individuais em 0,01 MPa; "
         "média e DAM em 0,1 MPa. "
-        "Situação: Válido quando a série atende ao limite; Sugestão refazer o ensaio "
-        "quando a série completa não atende; Conferir dados quando não é conclusiva. "
-        "A sugestão não substitui a avaliação do responsável técnico. "
-        "Não misturar resultados de lotes, certificados ou idades distintos. "
-        "este quadro não substitui os dados exigidos no item 7(a-c).",
+        "Situação: Válido quando a série atende ao limite.",
         styles["Normal"],
     ))
     return conteudo
@@ -2134,7 +2130,7 @@ def _extract_fck_values(line: str) -> List[float]:
                     seg = seg[m.end():].lstrip(" :=;-()[]"); changed = True; continue
             if starts_immediate:
                 m2 = age_plain.match(seg)
-                if m2:
+                if m2 and not re.match(r"[.,]\d", seg[m2.end():]):
                     age_val = int(m2.group(1))
                     if age_val in age_tokens:
                         seg = seg[m2.end():].lstrip(" :=;-()[]"); changed = True; continue
@@ -2182,6 +2178,9 @@ def extrair_dados_certificado(uploaded_file):
         with pdfplumber.open(io.BytesIO(raw)) as pdf:
             for page in pdf.pages:
                 txt = page.extract_text() or ""
+                # Ignora relatórios analíticos anexados após os certificados originais.
+                if "Relatório Técnico de Rompimento de Corpos de Prova" in txt:
+                    break
                 txt = re.sub(r"[“”]", "\"", txt)
                 txt = re.sub(r"[’´`]", "'", txt)
                 linhas_todas.extend([l.strip() for l in txt.split("\n") if l.strip() ])
@@ -3498,6 +3497,15 @@ if uploaded_files:
             mask = mask & df["_DataObj"].apply(lambda d: d is not None and dini <= d <= dfim)
         df_view = df.loc[mask].drop(columns=["_DataObj"]).copy()
 
+        # Base integral para exportações separadas, antes dos filtros de material e fck.
+        df_export_materiais = df_view.copy()
+        materiais_disponiveis = sorted(df_view["Material"].dropna().unique().tolist())
+        if len(materiais_disponiveis) > 1:
+            material_selecionado = st.selectbox("Material para análise", materiais_disponiveis,
+                help="Cada material tem cálculos, gráficos e verificações independentes.")
+            df_view = df_view[df_view["Material"] == material_selecionado].copy()
+            st.caption("O PDF conjunto inclui relatórios separados de todos os materiais dos filtros de relatório e período.")
+
         # Gestão de múltiplos fck
         df_view["_FckLabel"] = df_view["Fck Projeto"].apply(_normalize_fck_label)
         fck_labels = list(dict.fromkeys(df_view["_FckLabel"]))
@@ -4709,8 +4717,13 @@ if uploaded_files:
                     sub = sub.sort_values("Idade (dias)")
                     ax.plot(sub["Idade (dias)"], sub["Resistência (MPa)"], marker="o", linewidth=1.8, label=f"CP {cp}")
                 if not dfg.empty:
-                    media = dfg.groupby("Idade (dias)")["Resistência (MPa)"].mean().reset_index()
-                    ax.plot(media["Idade (dias)"], media["Resistência (MPa)"], marker="s", linewidth=2.2, label="Média")
+                    media = dfg.groupby("Idade (dias)")["Resistência (MPa)"].agg(["mean", "std"]).reset_index()
+                    ax.plot(media["Idade (dias)"], media["mean"], marker="s", linewidth=2.2, label="Média")
+                    dp = media.dropna(subset=["std"])
+                    if not dp.empty and not dfg["Material"].eq("Argamassa").all():
+                        ax.fill_between(dp["Idade (dias)"].to_numpy(dtype=float),
+                            (dp["mean"]-dp["std"]).to_numpy(dtype=float),
+                            (dp["mean"]+dp["std"]).to_numpy(dtype=float), alpha=0.2, label="±1 DP")
                 if fck_val is not None and not pd.isna(fck_val):
                     ax.axhline(float(fck_val), linestyle=":", linewidth=2, color="#ef4444", label=f"fck projeto ({float(fck_val):.1f} MPa)")
                 ax.set_title("Crescimento da resistência por corpo de prova")
@@ -4817,9 +4830,7 @@ if uploaded_files:
 
             df_base = _atualizar_material_norma_linhas(df_base.copy())
             df_base["_FckLabel"] = df_base["Fck Projeto"].apply(_normalize_fck_label)
-            fck_labels_group = [x for x in dict.fromkeys(df_base["_FckLabel"].tolist()) if str(x).strip() and str(x) != "—"]
-            if not fck_labels_group:
-                fck_labels_group = ["—"]
+            grupos_material_fck = list(df_base.groupby(["Material", "_FckLabel"], sort=False, dropna=False))
 
             def _sort_fck_label(lbl):
                 try:
@@ -5025,8 +5036,8 @@ if uploaded_files:
 
             figs_to_close = []
             first_group = True
-            for lbl in sorted(fck_labels_group, key=_sort_fck_label):
-                df_g = df_base[df_base["_FckLabel"] == lbl].drop(columns=["_FckLabel"], errors="ignore").copy()
+            for (mat, lbl), grupo in sorted(grupos_material_fck, key=lambda item: (str(item[0][0]), _sort_fck_label(item[0][1]))):
+                df_g = grupo.drop(columns=["_FckLabel"], errors="ignore").copy()
                 if df_g.empty:
                     continue
                 df_g = _atualizar_material_norma_linhas(df_g)
@@ -5042,7 +5053,7 @@ if uploaded_files:
                 if df_g["Material"].astype(str).str.casefold().eq("argamassa").all() and fck_g is None:
                     story.append(Paragraph("<b>Argamassa — evidências NBR 13279:2005</b>", styles["Heading2"]))
                 else:
-                    story.append(Paragraph(f"<b>Grupo fck {fck_label} MPa</b>", styles["Heading2"]))
+                    story.append(Paragraph(f"<b>{material_label} — Grupo fck {fck_label} MPa</b>", styles["Heading2"]))
                 story.append(Paragraph(f"Obra: {_obra_label_from_df_pdf(df_g)}", styles['Normal']))
                 story.append(Paragraph(f"Período (datas dos certificados): {_date_label_from_df_pdf(df_g)}", styles['Normal']))
                 story.append(Paragraph(f"fck de projeto: {fck_label}", styles['Normal']))
@@ -5071,7 +5082,7 @@ if uploaded_files:
                 story.extend(_argamassa_pdf_flowables(df_g, styles, doc.width))
 
                 _add_principal_table(df_g)
-                fig_g = _fig_crescimento_pdf(df_g, fck_g)
+                fig_g = _fig_crescimento_pdf(df_g, None if mat == "Argamassa" else fck_g)
                 if fig_g is not None:
                     figs_to_close.append(fig_g)
                 _add_fig(fig_g)
@@ -5099,6 +5110,34 @@ if uploaded_files:
             pdf = buffer.getvalue()
             buffer.close()
             return pdf
+
+        def gerar_basicos_separados(df_base):
+            """PDFs independentes por material e resistência; nunca reutiliza gráficos mistos."""
+            from pypdf import PdfReader, PdfWriter
+            base = df_base.copy()
+            base["_FckLabel"] = base["Fck Projeto"].apply(_normalize_fck_label)
+            writer = PdfWriter()
+            try:
+                for (material, label), grupo in base.groupby(["Material", "_FckLabel"], sort=True, dropna=False):
+                    g = grupo.drop(columns=["_FckLabel"]).copy()
+                    fck = _to_float_or_none(label)
+                    fig = _fig_crescimento_pdf(g, None if material == "Argamassa" else fck)
+                    try:
+                        pv = _aplicar_status_argamassa_pv(_pv_cp_status_pdf(g, fck), g)
+                        dados = gerar_pdf(g, _stats_cp_idade_pdf(g), fig, None, None, None,
+                            _obra_label_from_df_pdf(g), _date_label_from_df_pdf(g),
+                            _format_float_label(fck) if fck is not None else "—",
+                            None, None, pv, s.get("rt_responsavel", ""), s.get("rt_cliente", ""),
+                            s.get("rt_cidade", ""), "__BASICO__")
+                        for page in PdfReader(io.BytesIO(dados)).pages:
+                            writer.add_page(page)
+                    finally:
+                        if fig is not None: plt.close(fig)
+                buf = io.BytesIO()
+                writer.write(buf)
+                return buf.getvalue()
+            finally:
+                writer.close()
 
         has_df = isinstance(df_view, pd.DataFrame) and (not df_view.empty)
         if has_df and CAN_EXPORT:
@@ -5216,8 +5255,16 @@ if uploaded_files:
                             df_view["Arquivo"].dropna().astype(str).unique().tolist()
                             if "Arquivo" in df_view.columns else None
                         )
+                        pdf_para_unir = pdf_basic_bytes
+                        if df_export_materiais["Material"].nunique() > 1 and not only_problem_mode:
+                            pdf_para_unir = gerar_basicos_separados(df_export_materiais)
+                            nomes_do_relatorio = df_export_materiais["Arquivo"].dropna().astype(str).unique().tolist()
+                            st.download_button("📄 BAIXAR RELATÓRIOS SEPARADOS (PDF)",
+                                data=pdf_para_unir, file_name=file_name_basic[:-4] + "_POR_MATERIAL.pdf",
+                                mime="application/pdf", use_container_width=True,
+                                key="baixar_relatorios_por_material")
                         pdf_com_certificados, certificados_incluidos = unir_relatorio_basico_e_certificados(
-                            pdf_basic_bytes, uploaded_files, nomes_usados=nomes_do_relatorio
+                            pdf_para_unir, uploaded_files, nomes_usados=nomes_do_relatorio
                         )
                         file_name_unido = (
                             file_name_basic[:-4] + "_CERTIFICADO_E_RELATORIO.pdf"
@@ -5231,7 +5278,7 @@ if uploaded_files:
                             mime="application/pdf",
                             use_container_width=True,
                             key="baixar_certificado_e_relatorio_basico",
-                            help="Um PDF com os certificados originais usados na análise e, ao final, o relatório básico."
+                            help="Certificados originais primeiro, seguidos de relatórios básicos separados por material e resistência. No modo revisão, somente a seleção atual."
                         )
                     except Exception as e:
                         st.warning(f"Não foi possível preparar o PDF conjunto: {e}")

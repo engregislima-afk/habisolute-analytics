@@ -5371,4 +5371,43 @@ if uploaded_files:
                     with zipfile.ZipFile(graph_zip, "w", zipfile.ZIP_DEFLATED) as zg:
                         if 'fig1' in locals() and fig1 is not None:
                             buf = io.BytesIO(); fig1.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-                            zg.writestr("grafico1_real.png", bu
+                            zg.writestr("grafico1_real.png", buf.getvalue())
+                        if 'fig2' in locals() and fig2 is not None:
+                            buf = io.BytesIO(); fig2.savefig(buf, format="png", dpi=200, bbox_inches="tight")
+                            zg.writestr("grafico2_estimado.png", buf.getvalue())
+                        if 'fig3' in locals() and fig3 is not None:
+                            buf = io.BytesIO(); fig3.savefig(buf, format="png", dpi=200, bbox_inches="tight")
+                            zg.writestr("grafico3_comparacao.png", buf.getvalue())
+                        if 'fig4' in locals() and fig4 is not None:
+                            buf = io.BytesIO(); fig4.savefig(buf, format="png", dpi=200, bbox_inches="tight")
+                            zg.writestr("grafico4_pareamento.png", buf.getvalue())
+                    st.download_button("🖼️ Baixar gráficos (ZIP)", data=graph_zip.getvalue(),
+                                       file_name="Graficos_relatorio.zip", mime="application/zip", use_container_width=True)
+                except Exception:
+                    pass
+
+            except Exception:
+                pass
+
+        if st.button("📂 Ler Novo(s) Certificado(s)", use_container_width=True, key="btn_novo"):
+            s["uploader_key"] += 1
+            st.rerun()
+else:
+    st.info("Envie um PDF para visualizar os gráficos, relatório e exportações.")
+
+st.markdown("---")
+st.subheader("📘 Normas de Referência")
+st.markdown("""
+- **NBR 5738** – Concreto: Procedimento para moldagem e cura de corpos de prova
+- **NBR 5739** – Concreto: Ensaio de compressão de corpos de prova cilíndricos
+- **NBR 12655** – Concreto de cimento Portland: Preparo, controle e recebimento
+- **NBR 7215** – Cimento Portland: Determinação da resistência à compressão
+""")
+st.markdown(
+    """
+    <div style="text-align:center; font-size:18px; font-weight:600; opacity:.9; margin-top:10px;">
+      Sistema desenvolvido por IA e pela Habisolute Engenharia
+    </div>
+    """,
+    unsafe_allow_html=True
+)

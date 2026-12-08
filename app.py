@@ -1,4 +1,4 @@
-# app.py — Habisolute Analytics (corrigido + melhorias dinâmicas + fix verificação 3d)
+# app.py — Habisolute Analytics | idades de ruptura dinâmicas (08/12/2026)
 
 import io, re, json, base64, tempfile, zipfile, hashlib
 from datetime import datetime
@@ -1890,6 +1890,60 @@ def _argamassa_status_por_cp_idade(df_base: pd.DataFrame,
             for chave, estados in encontrados.items()}
 
 
+# Idades reais: não limitar a leitura ou a exibição a uma lista de dias.
+# A política de avaliação final é independente das idades que foram ensaiadas.
+IDADES_FCK_FINAL = (28, 56, 63)
+
+
+def _idades_ruptura(df: pd.DataFrame) -> List[int]:
+    if df is None or "Idade (dias)" not in df.columns:
+        return []
+    vals = pd.to_numeric(df["Idade (dias)"], errors="coerce").dropna()
+    return sorted({int(v) for v in vals if 0 <= v < float("inf") and v == int(v)})
+
+
+def _idades_colunas_cp(df: pd.DataFrame) -> List[int]:
+    if df is None:
+        return []
+    return sorted({int(m.group(1)) for c in df.columns
+                   if (m := re.fullmatch(r"(\d+)d(?:\s+#\d+)?\s+\(MPa\)", str(c)))})
+
+
+def _titulo_idades_cp(df: pd.DataFrame) -> str:
+    ages = _idades_colunas_cp(df)
+    if len(ages) > 10:
+        return "Verificação detalhada por CP (idades de ruptura registradas)"
+    return "Verificação detalhada por CP (" + "/".join(map(str, ages)) + " dias)"
+
+
+def _blocos_colunas_pdf(cols, largura):
+    # Repetir o CP em blocos quando há muitas idades/repetições, sem estourar a página.
+    if not cols:
+        return []
+    fix = [c for c in cols if c == "CP"]
+    groups = {}
+    for c in cols:
+        if c in fix:
+            continue
+        m = re.fullmatch(r"(?:Status )?(\d+)d(?:\s+#\d+)?(?:\s+\(MPa\))?", str(c))
+        key = ("age", int(m.group(1))) if m else ("other", str(c))
+        groups.setdefault(key, []).append(c)
+    def weight(c):
+        return 78 if c == "CP" else (105 if "Status" in str(c) else 62)
+    limit = max(1, largura - 12)
+    result, block = [], list(fix)
+    for group in groups.values():
+        if sum(map(weight, block + group)) > limit and block != fix:
+            result.append(block); block = list(fix)
+        for c in group:
+            if sum(map(weight, block + [c])) > limit and block != fix:
+                result.append(block); block = list(fix)
+            block.append(c)
+    if block != fix or not result:
+        result.append(block)
+    return result
+
+
 def _aplicar_status_argamassa_pv(pv: pd.DataFrame, df_base: pd.DataFrame,
                                  evidencias: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """Atualiza no quadro detalhado só as situações de argamassa, mantendo concreto/graute."""
@@ -1901,7 +1955,7 @@ def _aplicar_status_argamassa_pv(pv: pd.DataFrame, df_base: pd.DataFrame,
     saida = pv.copy()
     for i, row in saida.iterrows():
         cp = str(row["CP"]).strip()
-        for idade in (1, 3, 7, 14, 21, 28, 56, 63):
+        for idade in _idades_colunas_cp(saida):
             col = f"Status {idade}d"
             estado = mapa.get((cp, idade))
             if col in saida.columns and estado is not None:
@@ -2113,7 +2167,7 @@ def _extract_fck_values(line: str) -> List[float]:
     parts = re.split(r"(?i)fck", sanitized)[1:]
     if not parts: return []
     values: List[float] = []
-    age_with_suffix = re.compile(r"^(\d{1,3})(?:\s*(?:dias?|d))\b\s*[:=]?", re.I)
+    age_with_suffix = re.compile(r"^(\d+)(?:\s*(?:dias?|d))\b\s*[:=]?", re.I)
     age_plain       = re.compile(r"^(\d{1,3})\b\s*[:=]?", re.I)
     age_tokens = {1, 3, 7, 14, 21, 28, 56, 63, 90}
     cut_keywords = ("mpa","abatimento","slump","nota","usina","relatório","relatorio","consumo","traço","traco","cimento","dosagem")
@@ -2125,9 +2179,7 @@ def _extract_fck_values(line: str) -> List[float]:
             changed = False
             m = age_with_suffix.match(seg)
             if m:
-                age_val = int(m.group(1))
-                if age_val in age_tokens:
-                    seg = seg[m.end():].lstrip(" :=;-()[]"); changed = True; continue
+                seg = seg[m.end():].lstrip(" :=;-()[]"); changed = True; continue
             if starts_immediate:
                 m2 = age_plain.match(seg)
                 if m2 and not re.match(r"[.,]\d", seg[m2.end():]):
@@ -2333,12 +2385,24 @@ def extrair_dados_certificado(uploaded_file):
                     start = 1
 
                 idade_idx, idade = None, None
-                for j in range(start, len(partes)):
-                    t = partes[j]
-                    if t.isdigit():
-                        v = int(t)
-                        if 1 <= v <= 120:
-                            idade = v; idade_idx = j; break
+                # Com data de ruptura, a idade é o campo imediatamente após a data/tipo.
+                # Não confundir a NF ou a betoneira com idade; não impor teto de 120 dias.
+                if i_data is not None:
+                    if start < len(partes) and partes[start].isdigit():
+                        idade = int(partes[start]); idade_idx = start
+                else:
+                    # Compatibilidade com linhas antigas sem data: usar o tipo de ruptura
+                    # como âncora quando disponível; manter o fallback legado caso contrário.
+                    i_tipo = next((i for i, t in enumerate(partes) if tipo_token.match(t)), None)
+                    if i_tipo is not None:
+                        j = i_tipo + 1
+                        if j < len(partes) and partes[j].isdigit():
+                            idade = int(partes[j]); idade_idx = j
+                    else:
+                        for j in range(start, len(partes)):
+                            t = partes[j]
+                            if t.isdigit() and 1 <= int(t) <= 120:
+                                idade = int(t); idade_idx = j; break
 
                 resistência, res_idx = None, None
                 if idade_idx is not None:
@@ -2516,7 +2580,7 @@ def render_fck_dashboard(pv_df: pd.DataFrame, fck_value: Optional[float]):
         return sorted(cols, key=_rep_key)
 
     ages = []
-    for age in (1, 3, 7, 14, 21, 28, 56, 63):
+    for age in _idades_colunas_cp(dfp):
         cols = _mp_cols(age)
         if cols and any(pd.to_numeric(dfp[c], errors="coerce").notna().any() for c in cols):
             ages.append(age)
@@ -2553,7 +2617,7 @@ def render_fck_dashboard(pv_df: pd.DataFrame, fck_value: Optional[float]):
     final_states = []
     for _, r in dfp.iterrows():
         state = "wait"
-        for age in (63, 56, 28):
+        for age in reversed(IDADES_FCK_FINAL):
             vals = pd.to_numeric(pd.Series([r.get(c) for c in _mp_cols(age)]), errors="coerce").dropna()
             if not vals.empty:
                 sc = _status_col(age)
@@ -2568,14 +2632,14 @@ def render_fck_dashboard(pv_df: pd.DataFrame, fck_value: Optional[float]):
     ok_pct = (100.0 * ok_count / total) if total else 0.0
     fck_txt = "—" if fck_value is None or pd.isna(fck_value) else f"{float(fck_value):.0f} MPa"
 
-    preferred_final = next((a for a in (63, 56, 28) if a in ages), None)
+    preferred_final = next((a for a in reversed(IDADES_FCK_FINAL) if a in ages), None)
     max_final = None
     max_cp = "—"
     media_bests = []
     for _, r in dfp.iterrows():
         cp = str(r.get("CP", "—"))
         vals_all = []
-        for age in (28, 56, 63):
+        for age in IDADES_FCK_FINAL:
             for c in _mp_cols(age):
                 vv = pd.to_numeric(pd.Series([r.get(c)]), errors="coerce").dropna()
                 if not vv.empty:
@@ -2621,7 +2685,7 @@ def render_fck_dashboard(pv_df: pd.DataFrame, fck_value: Optional[float]):
     parts.append(
         '<div class="hf-top"><div><div class="hf-title">Verificação do FCK por Corpo de Prova</div>'
         '<div class="hf-sub">Resultados de resistência à compressão • leitura consolidada por idade • alerta de consistência dos pares</div></div>'
-        '<div class="hf-rule">FCK: <b>1 CP do par ≥ FCK = aprovado</b> &nbsp;•&nbsp; Pares: <b>Δ &gt; 2,0 MPa = revisar</b></div></div>'
+        '<div class="hf-rule">FCK (28/56/63 dias): <b>1 CP do par ≥ FCK = aprovado</b> &nbsp;•&nbsp; Pares: <b>Δ &gt; 2,0 MPa = revisar</b></div></div>'
     )
     parts.append(
         f'<div class="hf-kpis">'
@@ -3051,8 +3115,7 @@ def build_technical_alert_snapshot(
     """Consolida ocorrências técnicas para leitura rápida, sem alterar regras de aprovação."""
     import pandas as _pd
 
-    ages = [1, 3, 7, 14, 21, 28, 56, 63]
-    final_ages = [63, 56, 28]
+    final_ages = list(reversed(IDADES_FCK_FINAL))
     empty = {
         "problem_cps": set(), "pair_cps": set(), "fck_bad_cps": set(),
         "real_est_cps": set(), "outlier_cps": set(), "duplicate_cps": set(),
@@ -3187,7 +3250,7 @@ def build_technical_alert_snapshot(
 
     # Mapa de calor: cada célula representa a leitura consolidada CP × idade.
     heatmap = {}
-    ages_present = [a for a in ages if a in set(d["Idade (dias)"].tolist())]
+    ages_present = _idades_ruptura(d)
     for cp, g in d.groupby("CP", sort=False):
         cp_s = str(cp)
         heatmap[cp_s] = {}
@@ -3200,8 +3263,8 @@ def build_technical_alert_snapshot(
             best, meanv = float(vals.max()), float(vals.mean())
             pair_delta = pair_delta_by_cp_age.get((cp_s, age))
             pair_bad = pair_delta is not None and pair_delta > 2.0
-            fck_bad = age in (28, 56, 63) and fck_val is not None and best < float(fck_val)
-            fck_ok = age in (28, 56, 63) and fck_val is not None and best >= float(fck_val)
+            fck_bad = age in IDADES_FCK_FINAL and fck_val is not None and best < float(fck_val)
+            fck_ok = age in IDADES_FCK_FINAL and fck_val is not None and best >= float(fck_val)
             curve_bad = age in est_map and any(abs(float(v) - float(est_map[age])) > float(tol_mp) for v in vals)
 
             title = f"Resultados: {' / '.join(f'{float(v):.2f}' for v in vals)} MPa"
@@ -3715,28 +3778,11 @@ if uploaded_files:
         # === Gráfico 3 — comparações
         fig3, cond_df, verif_fck_df = None, None, None
         mean_by_age = df_plot.groupby("Idade (dias)")["Resistência (MPa)"].mean()
-        m1  = mean_by_age.get(1,  float("nan"))
-        m3  = mean_by_age.get(3,  float("nan"))
-        m7  = mean_by_age.get(7,  float("nan"))
-        m14 = mean_by_age.get(14, float("nan"))
-        m21 = mean_by_age.get(21, float("nan"))
-        m28 = mean_by_age.get(28, float("nan"))
-        m56 = mean_by_age.get(56, float("nan"))
-        m63 = mean_by_age.get(63, float("nan"))
-
+        ages_chart = _idades_ruptura(df_plot)
         verif_fck_df = pd.DataFrame({
-            "Idade (dias)": [1, 3, 7, 14, 21, 28, 56, 63],
-            "Média Real (MPa)": [m1, m3, m7, m14, m21, m28, m56, m63],
-            "fck Projeto (MPa)": [
-                float("nan"),
-                float("nan"),
-                (fck_active if fck_active is not None else float("nan")),
-                (fck_active if fck_active is not None else float("nan")),
-                (fck_active if fck_active is not None else float("nan")),
-                (fck_active if fck_active is not None else float("nan")),
-                (fck_active if fck_active is not None else float("nan")),
-                (fck_active if fck_active is not None else float("nan")),
-            ],
+            "Idade (dias)": ages_chart,
+            "Média Real (MPa)": [mean_by_age.get(a, float("nan")) for a in ages_chart],
+            "fck Projeto (MPa)": [float("nan") if a < 7 or fck_active is None else fck_active for a in ages_chart],
         })
 
         if est_df is not None:
@@ -3763,14 +3809,11 @@ if uploaded_files:
                 return "🔵 Acima" if delta > 0 else "🔴 Abaixo"
 
             _TOL = float(s["TOL_MP"])
+            _ages_compare = sorted(set(_idades_ruptura(df_plot)) | set(_idades_ruptura(est_df)))
             cond_df = pd.DataFrame({
-                "Idade (dias)": [7, 28, 63],
-                "Média Real (MPa)": [
-                    sa.loc[sa["Idade (dias)"] == 7,  "mean"].mean(),
-                    sa.loc[sa["Idade (dias)"] == 28, "mean"].mean(),
-                    sa.loc[sa["Idade (dias)"] == 63, "mean"].mean(),
-                ],
-                "Estimado (MPa)": est_df.set_index("Idade (dias)")["Resistência (MPa)"].reindex([7, 28, 63]).values
+                "Idade (dias)": _ages_compare,
+                "Média Real (MPa)": sa.set_index("Idade (dias)")["mean"].reindex(_ages_compare).values,
+                "Estimado (MPa)": est_df.set_index("Idade (dias)")["Resistência (MPa)"].reindex(_ages_compare).values,
             })
             cond_df["Δ (Real-Est.)"] = cond_df["Média Real (MPa)"] - cond_df["Estimado (MPa)"]
             cond_df["Status"] = [_status_row(d, _TOL) for d in cond_df["Δ (Real-Est.)"]]
@@ -3837,15 +3880,8 @@ if uploaded_files:
         # MÉDIAS POR IDADE EM CIMA DE TODOS OS CPs VISÍVEIS
         mean_by_age_all = df_view.groupby("Idade (dias)")["Resistência (MPa)"].mean()
 
-        # inclui somente as idades que existirem no certificado, mantendo a ordem padrão
-        idades_padrao = [1, 3, 7, 14, 21, 28, 56, 63]
-        try:
-            idades_existentes = set(pd.to_numeric(df_view["Idade (dias)"], errors="coerce").dropna().astype(int).tolist())
-            idades_verif = [a for a in idades_padrao if a in idades_existentes]
-            if not idades_verif:
-                idades_verif = [28, 63]
-        except Exception:
-            idades_verif = [28, 63]
+        # Somente as idades efetivamente registradas, em ordem crescente.
+        idades_verif = _idades_ruptura(df_view)
 
         medias = [mean_by_age_all.get(a, float("nan")) for a in idades_verif]
         fck_col = [
@@ -3870,10 +3906,10 @@ if uploaded_files:
 
         resumo_status = []
         for idade, media, fckp in verif_fck_df2.itertuples(index=False):
-            if pd.isna(media) or (pd.isna(fckp) and idade not in (1, 3)):
+            if pd.isna(media) or (pd.isna(fckp) and idade in IDADES_FCK_FINAL):
                 resumo_status.append("⚪ Sem dados")
             else:
-                if idade in (1, 3, 7, 14, 21):
+                if idade not in IDADES_FCK_FINAL:
                     resumo_status.append("🟡 Coletando dados")
                 else:
                     if idade == 28:
@@ -3888,12 +3924,12 @@ if uploaded_files:
             with st.expander("📋 Resumo técnico por idade", expanded=False):
                 render_screen_table(verif_fck_df2, "Resumo por idade", "Média real comparada ao FCK de projeto.")
 
-        # detalhado por CP — incluindo 1, 3, 7, 14, 21, 28, 56 e 63 dias
-        idades_interesse = [1, 3, 7, 14, 21, 28, 56, 63]
+        # detalhado por CP — todas as idades efetivamente registradas
+        idades_interesse = _idades_ruptura(df_view)
         tmp_v = df_view[df_view["Idade (dias)"].isin(idades_interesse)].copy()
         pv_cp_status = None
         if tmp_v.empty:
-            st.info("Sem CPs de 1/3/7/14/21/28/56/63 dias no filtro atual.")
+            st.info("Sem resultados de ruptura no filtro atual.")
         else:
             tmp_v["MPa"] = pd.to_numeric(tmp_v["Resistência (MPa)"], errors="coerce")
             tmp_v["rep"] = tmp_v.groupby(["CP", "Idade (dias)"]).cumcount() + 1
@@ -3925,7 +3961,7 @@ if uploaded_files:
             def _status_text_media(media_idade, age, fckp):
                 if pd.isna(media_idade):
                     return "⚪ Sem dados"
-                if age in (1, 3, 7, 14, 21):
+                if age not in IDADES_FCK_FINAL:
                     return "🟡 Coletando dados"
                 if (fckp is None) or pd.isna(fckp):
                     return "⚪ Sem dados"
@@ -3937,7 +3973,7 @@ if uploaded_files:
                     # Para as idades de verificação final, basta 1 resultado do par atingir o fck.
                     media_by_age[age] = (
                         pv_multi[age].max(axis=1)
-                        if age in (28, 56, 63)
+                        if age in IDADES_FCK_FINAL
                         else pv_multi[age].mean(axis=1)
                     )
                 else:
@@ -4022,18 +4058,7 @@ if uploaded_files:
                     base = base + [status_col]
                 return base
 
-            ordered_cols = (
-                cols_cp
-                + _cols_age(1)
-                + _cols_age(3)
-                + _cols_age(7)
-                + _cols_age(14)
-                + _cols_age(21)
-                + _cols_age(28)
-                + _cols_age(56)
-                + _cols_age(63)
-                + ["Alerta Pares (Δ>2 MPa)"]
-            )
+            ordered_cols = cols_cp + [c for age in idades_interesse for c in _cols_age(age)] + ["Alerta Pares (Δ>2 MPa)"]
             pv = pv[ordered_cols]
             pv_cp_status = _aplicar_status_argamassa_pv(pv, df_view, evidencias_argamassa)
 
@@ -4478,7 +4503,7 @@ if uploaded_files:
                         r["Idade (dias)"],
                         f"{r['Média Real (MPa)']:.3f}" if pd.notna(r['Média Real (MPa)']) else "—",
                         f"{r.get('fck Projeto (MPa)', float('nan')):.3f}" if pd.notna(r.get('fck Projeto (MPa)', float('nan'))) else "—",
-                        r.get("Status","—")
+                        re.sub(r"[🟡🟢🔴⚪✅🔵⚠️]", "", str(r.get("Status","—"))).strip()
                     ])
                 tv = Table(rows_v, repeatRows=1)
                 ts = [
@@ -4492,7 +4517,7 @@ if uploaded_files:
                 # colorir status
                 for i, row in enumerate(rows_v[1:], start=1):
                     txt = str(row[3]).lower()
-                    if "analisando" in txt:   ts.append(("BACKGROUND",(3,i),(3,i),_C.HexColor("#facc15")))
+                    if "analisando" in txt or "coletando" in txt:   ts.append(("BACKGROUND",(3,i),(3,i),_C.HexColor("#facc15")))
                     elif "não atingiu" in txt or "nao atingiu" in txt or "abaixo" in txt:
                         ts.append(("BACKGROUND",(3,i),(3,i),_C.HexColor("#ef4444")))
                     elif "atingiu" in txt or "dentro" in txt:
@@ -4541,7 +4566,7 @@ if uploaded_files:
 
             if include_cp_det and pv_cp_status is not None and not pv_cp_status.empty:
                 story.append(PageBreak())
-                story.append(Paragraph("Verificação detalhada por CP (1/3/7/14/21/28/56/63 dias)", styles["Heading3"]))
+                story.append(Paragraph(_titulo_idades_cp(pv_cp_status), styles["Heading3"]))
 
                 det_df = pv_cp_status.copy()
                 # No relatório básico, não exibir o campo/coluna de alerta de pares
@@ -4560,7 +4585,7 @@ if uploaded_files:
                 if "CP" in det_df.columns:
                     cols.append("CP")
 
-                age_order = [1, 3, 7, 14, 21, 28, 56, 63]
+                age_order = _idades_colunas_cp(det_df)
 
                 # adiciona blocos de idades que existirem no PDF (MPa + Status)
                 for _age in age_order:
@@ -4608,7 +4633,7 @@ if uploaded_files:
 
                 def _cell(v, colname: str):
                     # mantém "—" para vazios
-                    if v is None or (isinstance(v, float) and (pd.isna(v))):
+                    if v is None or pd.isna(v):
                         v = "—"
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
                         txt = f"{float(v):.2f}".rstrip("0").rstrip(".")
@@ -4616,61 +4641,67 @@ if uploaded_files:
                         txt = str(v)
                     # status e textos longos: quebra; numéricos: centraliza
                     if "Status" in colname or colname == "CP":
+                        if "Status" in colname:
+                            txt = re.sub(r"[🟡🟢🔴⚪✅🔵⚠️]", "", txt).strip()
                         style = st_txt if "Status" in colname else st_num
                         return Paragraph(_esc(txt), style)
                     if "(MPa)" in colname or colname.endswith("d") or "Idade" in colname:
                         return Paragraph(_esc(txt), st_num)
                     return Paragraph(_esc(txt), st_txt)
 
-                # colWidths proporcionais (evita desconfigurar a última página)
-                avail_w = pagesize[0] - doc.leftMargin - doc.rightMargin
-                weights = []
-                for c in cols:
-                    if c == "CP":
-                        weights.append(1.2)
-                    elif "Status" in c:
-                        weights.append(1.7)
-                    else:
-                        weights.append(1.0)
-                tot = sum(weights) if weights else 1.0
-                colWidths = [max(28.0, avail_w * (w / tot)) for w in weights]
+                _all_cols = list(cols)
+                _all_det = det_df2.copy()
+                for cols in _blocos_colunas_pdf(_all_cols, doc.width):
+                    det_df2 = _all_det[cols].copy()
+                    # colWidths proporcionais (evita desconfigurar a última página)
+                    avail_w = pagesize[0] - doc.leftMargin - doc.rightMargin
+                    weights = []
+                    for c in cols:
+                        if c == "CP":
+                            weights.append(1.2)
+                        elif "Status" in c:
+                            weights.append(1.7)
+                        else:
+                            weights.append(1.0)
+                    tot = sum(weights) if weights else 1.0
+                    colWidths = [(avail_w - 12) * (w / tot) for w in weights]
 
-                head_row = [Paragraph(_esc(c), st_head) for c in cols]
-                data_rows = []
-                for row in det_df2.values.tolist():
-                    data_rows.append([_cell(v, cols[i]) for i, v in enumerate(row)])
+                    head_row = [Paragraph(_esc(c), st_head) for c in cols]
+                    data_rows = []
+                    for row in det_df2.values.tolist():
+                        data_rows.append([_cell(v, cols[i]) for i, v in enumerate(row)])
 
-                tab = [head_row] + data_rows
-                t_det = Table(tab, colWidths=colWidths, repeatRows=1, splitByRow=1)
-                ts = [
-                    ("BACKGROUND",(0,0),(-1,0),C.lightgrey),
-                    ("GRID",(0,0),(-1,-1),0.35,C.black),
-                    ("VALIGN",(0,0),(-1,-1),"TOP"),
-                    ("LEFTPADDING",(0,0),(-1,-1),2),
-                    ("RIGHTPADDING",(0,0),(-1,-1),2),
-                    ("TOPPADDING",(0,0),(-1,-1),1),
-                    ("BOTTOMPADDING",(0,0),(-1,-1),1),
-                ]
+                    tab = [head_row] + data_rows
+                    t_det = Table(tab, colWidths=colWidths, repeatRows=1, splitByRow=1)
+                    ts = [
+                        ("BACKGROUND",(0,0),(-1,0),C.lightgrey),
+                        ("GRID",(0,0),(-1,-1),0.35,C.black),
+                        ("VALIGN",(0,0),(-1,-1),"TOP"),
+                        ("LEFTPADDING",(0,0),(-1,-1),2),
+                        ("RIGHTPADDING",(0,0),(-1,-1),2),
+                        ("TOPPADDING",(0,0),(-1,-1),1),
+                        ("BOTTOMPADDING",(0,0),(-1,-1),1),
+                    ]
 
-                # destaca status (apenas colunas Status)
-                for r_i, row in enumerate(det_df2.values.tolist(), start=1):
-                    for c_i, col_name in enumerate(cols):
-                        if "Status" not in col_name:
-                            continue
-                        txt = str(row[c_i]).lower()
-                        if "conferir dados" in txt or "analisando" in txt or "coletando" in txt:
-                            ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#facc15")))
-                        elif "sugestão refazer" in txt or "não atingiu" in txt or "nao atingiu" in txt or "abaixo" in txt:
-                            ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#ef4444")))
-                        elif txt.strip() == "válido" or "atingiu" in txt or "dentro" in txt:
-                            ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#16a34a")))
-                        elif "acima" in txt:
-                            ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#3b82f6")))
-                        elif "sem dados" in txt:
-                            ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#e5e7eb")))
+                    # destaca status (apenas colunas Status)
+                    for r_i, row in enumerate(det_df2.values.tolist(), start=1):
+                        for c_i, col_name in enumerate(cols):
+                            if "Status" not in col_name:
+                                continue
+                            txt = str(row[c_i]).lower()
+                            if "conferir dados" in txt or "analisando" in txt or "coletando" in txt:
+                                ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#facc15")))
+                            elif "sugestão refazer" in txt or "não atingiu" in txt or "nao atingiu" in txt or "abaixo" in txt:
+                                ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#ef4444")))
+                            elif txt.strip() == "válido" or "atingiu" in txt or "dentro" in txt:
+                                ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#16a34a")))
+                            elif "acima" in txt:
+                                ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#3b82f6")))
+                            elif "sem dados" in txt:
+                                ts.append(("BACKGROUND",(c_i,r_i),(c_i,r_i),C.HexColor("#e5e7eb")))
 
-                t_det.setStyle(TableStyle(ts))
-                story.append(t_det); story.append(Spacer(1, 6))
+                    t_det.setStyle(TableStyle(ts))
+                    story.append(t_det); story.append(Spacer(1, 6))
 
             story.append(Spacer(1, 10))
             story.append(Paragraph(f"<b>ID do documento:</b> {doc_id_pdf}", styles["Normal"]))
@@ -4740,16 +4771,15 @@ if uploaded_files:
                 return None
 
         def _verif_fck_pdf(df_: pd.DataFrame, fck_val: Optional[float]) -> pd.DataFrame:
-            idades_ordem = [1, 3, 7, 14, 21, 28, 56, 63]
             if df_ is None or df_.empty:
                 return pd.DataFrame(columns=["Idade (dias)", "Média Real (MPa)", "fck Projeto (MPa)", "Status"])
             mean_by_age = df_.groupby("Idade (dias)")["Resistência (MPa)"].mean()
-            idades_exist = [a for a in idades_ordem if a in set(pd.to_numeric(df_["Idade (dias)"], errors="coerce").dropna().astype(int).tolist())]
+            idades_exist = _idades_ruptura(df_)
             rows = []
             for age in idades_exist:
                 media = mean_by_age.get(age, float("nan"))
                 fck_col = float("nan") if age in (1, 3) else (float(fck_val) if fck_val is not None and not pd.isna(fck_val) else float("nan"))
-                if age in (1, 3, 7, 14, 21):
+                if age not in IDADES_FCK_FINAL:
                     status = "🟡 Coletando dados"
                 elif pd.isna(media) or pd.isna(fck_col):
                     status = "⚪ Sem dados"
@@ -4759,7 +4789,7 @@ if uploaded_files:
             return pd.DataFrame(rows)
 
         def _pv_cp_status_pdf(df_: pd.DataFrame, fck_val: Optional[float]) -> pd.DataFrame:
-            idades_interesse = [1, 3, 7, 14, 21, 28, 56, 63]
+            idades_interesse = _idades_ruptura(df_)
             tmp_v = df_[df_["Idade (dias)"].isin(idades_interesse)].copy()
             if tmp_v.empty:
                 return pd.DataFrame()
@@ -4787,7 +4817,7 @@ if uploaded_files:
             def _status_text(media_idade, age):
                 if pd.isna(media_idade):
                     return "⚪ Sem dados"
-                if age in (1, 3, 7, 14, 21):
+                if age not in IDADES_FCK_FINAL:
                     return "🟡 Coletando dados"
                 if fck_val is None or pd.isna(fck_val):
                     return "⚪ Sem dados"
@@ -4799,7 +4829,7 @@ if uploaded_files:
                     # Para as idades de verificação final, basta 1 resultado do par atingir o fck.
                     media_by_age[age] = (
                         pv_multi[age].max(axis=1)
-                        if age in (28, 56, 63)
+                        if age in IDADES_FCK_FINAL
                         else pv_multi[age].mean(axis=1)
                     )
                 else:
@@ -4814,7 +4844,7 @@ if uploaded_files:
                 mp_cols = [c for c in pv.columns if str(c).startswith(f"{age}d") and "(MPa)" in str(c)]
                 st_cols = [c for c in pv.columns if str(c).strip().lower() == f"status {age}d"]
                 return mp_cols + st_cols
-            ordered_cols = ["CP"] + _cols_age(1) + _cols_age(3) + _cols_age(7) + _cols_age(14) + _cols_age(21) + _cols_age(28) + _cols_age(56) + _cols_age(63)
+            ordered_cols = ["CP"] + [c for age in idades_interesse for c in _cols_age(age)]
             ordered_cols = [c for c in ordered_cols if c in pv.columns]
             return pv[ordered_cols]
 
@@ -4967,7 +4997,7 @@ if uploaded_files:
                 cols = []
                 if "CP" in det_df.columns:
                     cols.append("CP")
-                age_order = [1, 3, 7, 14, 21, 28, 56, 63]
+                age_order = _idades_colunas_cp(det_df)
                 def _has_numeric(_ser):
                     _s = pd.to_numeric(_ser, errors="coerce")
                     return _s.notna().any()
@@ -4986,53 +5016,57 @@ if uploaded_files:
                 det_df = det_df[cols].copy()
 
                 def _format_value(v):
-                    if v is None or (isinstance(v, float) and pd.isna(v)):
+                    if v is None or pd.isna(v):
                         return "—"
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
                         return f"{float(v):.2f}".rstrip("0").rstrip(".")
                     return str(v)
 
-                weights = []
-                for c in cols:
-                    if c == "CP": weights.append(1.2)
-                    elif "Status" in str(c): weights.append(1.7)
-                    else: weights.append(1.0)
-                tot = sum(weights) if weights else 1.0
-                col_widths = [max(28.0, doc.width * (w / tot)) for w in weights]
+                _all_cols = list(cols)
+                _all_det = det_df.copy()
+                for cols in _blocos_colunas_pdf(_all_cols, doc.width):
+                    det_df = _all_det[cols].copy()
+                    weights = []
+                    for c in cols:
+                        if c == "CP": weights.append(1.2)
+                        elif "Status" in str(c): weights.append(1.7)
+                        else: weights.append(1.0)
+                    tot = sum(weights) if weights else 1.0
+                    col_widths = [(doc.width - 12) * (w / tot) for w in weights]
 
-                rows = [[_cell(c, st_head) for c in cols]]
-                for row in det_df.values.tolist():
-                    out = []
-                    for c, v in zip(cols, row):
-                        style = st_txt if "Status" in str(c) else st_num
-                        out.append(_cell(_format_value(v), style))
-                    rows.append(out)
-                t = Table(rows, colWidths=col_widths, repeatRows=1, splitByRow=1)
-                ts = [
-                    ("BACKGROUND", (0,0), (-1,0), _C.lightgrey),
-                    ("GRID", (0,0), (-1,-1), 0.35, _C.black),
-                    ("VALIGN", (0,0), (-1,-1), "TOP"),
-                    ("LEFTPADDING", (0,0), (-1,-1), 2),
-                    ("RIGHTPADDING", (0,0), (-1,-1), 2),
-                    ("TOPPADDING", (0,0), (-1,-1), 1),
-                    ("BOTTOMPADDING", (0,0), (-1,-1), 1),
-                ]
-                for r_i, row in enumerate(det_df.values.tolist(), start=1):
-                    for c_i, col_name in enumerate(cols):
-                        if "Status" not in str(col_name):
-                            continue
-                        txt = str(row[c_i]).lower()
-                        if "conferir dados" in txt or "analisando" in txt or "coletando" in txt:
-                            ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#facc15")))
-                        elif "sugestão refazer" in txt or "não atingiu" in txt or "nao atingiu" in txt or "abaixo" in txt:
-                            ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#ef4444")))
-                        elif txt.strip() == "válido" or "atingiu" in txt or "dentro" in txt:
-                            ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#16a34a")))
-                        elif "sem dados" in txt:
-                            ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#e5e7eb")))
-                t.setStyle(TableStyle(ts))
-                story.append(t)
-                story.append(Spacer(1, 8))
+                    rows = [[_cell(c, st_head) for c in cols]]
+                    for row in det_df.values.tolist():
+                        out = []
+                        for c, v in zip(cols, row):
+                            style = st_txt if "Status" in str(c) else st_num
+                            out.append(_cell(re.sub(r"[🟡🟢🔴⚪✅🔵⚠️]", "", _format_value(v)).strip() if "Status" in str(c) else _format_value(v), style))
+                        rows.append(out)
+                    t = Table(rows, colWidths=col_widths, repeatRows=1, splitByRow=1)
+                    ts = [
+                        ("BACKGROUND", (0,0), (-1,0), _C.lightgrey),
+                        ("GRID", (0,0), (-1,-1), 0.35, _C.black),
+                        ("VALIGN", (0,0), (-1,-1), "TOP"),
+                        ("LEFTPADDING", (0,0), (-1,-1), 2),
+                        ("RIGHTPADDING", (0,0), (-1,-1), 2),
+                        ("TOPPADDING", (0,0), (-1,-1), 1),
+                        ("BOTTOMPADDING", (0,0), (-1,-1), 1),
+                    ]
+                    for r_i, row in enumerate(det_df.values.tolist(), start=1):
+                        for c_i, col_name in enumerate(cols):
+                            if "Status" not in str(col_name):
+                                continue
+                            txt = str(row[c_i]).lower()
+                            if "conferir dados" in txt or "analisando" in txt or "coletando" in txt:
+                                ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#facc15")))
+                            elif "sugestão refazer" in txt or "não atingiu" in txt or "nao atingiu" in txt or "abaixo" in txt:
+                                ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#ef4444")))
+                            elif txt.strip() == "válido" or "atingiu" in txt or "dentro" in txt:
+                                ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#16a34a")))
+                            elif "sem dados" in txt:
+                                ts.append(("BACKGROUND", (c_i,r_i), (c_i,r_i), _C.HexColor("#e5e7eb")))
+                    t.setStyle(TableStyle(ts))
+                    story.append(t)
+                    story.append(Spacer(1, 8))
 
             figs_to_close = []
             first_group = True
@@ -5088,7 +5122,7 @@ if uploaded_files:
                 _add_fig(fig_g)
                 pv_g = _aplicar_status_argamassa_pv(_pv_cp_status_pdf(df_g, fck_g), df_g)
                 if pv_g is not None and not pv_g.empty:
-                    story.append(Paragraph("Verificação detalhada por CP (1/3/7/14/21/28/56/63 dias)", styles["Heading3"]))
+                    story.append(Paragraph(_titulo_idades_cp(pv_g), styles["Heading3"]))
                     _add_pv_table(pv_g)
 
             try:
@@ -5337,43 +5371,4 @@ if uploaded_files:
                     with zipfile.ZipFile(graph_zip, "w", zipfile.ZIP_DEFLATED) as zg:
                         if 'fig1' in locals() and fig1 is not None:
                             buf = io.BytesIO(); fig1.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-                            zg.writestr("grafico1_real.png", buf.getvalue())
-                        if 'fig2' in locals() and fig2 is not None:
-                            buf = io.BytesIO(); fig2.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-                            zg.writestr("grafico2_estimado.png", buf.getvalue())
-                        if 'fig3' in locals() and fig3 is not None:
-                            buf = io.BytesIO(); fig3.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-                            zg.writestr("grafico3_comparacao.png", buf.getvalue())
-                        if 'fig4' in locals() and fig4 is not None:
-                            buf = io.BytesIO(); fig4.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-                            zg.writestr("grafico4_pareamento.png", buf.getvalue())
-                    st.download_button("🖼️ Baixar gráficos (ZIP)", data=graph_zip.getvalue(),
-                                       file_name="Graficos_relatorio.zip", mime="application/zip", use_container_width=True)
-                except Exception:
-                    pass
-
-            except Exception:
-                pass
-
-        if st.button("📂 Ler Novo(s) Certificado(s)", use_container_width=True, key="btn_novo"):
-            s["uploader_key"] += 1
-            st.rerun()
-else:
-    st.info("Envie um PDF para visualizar os gráficos, relatório e exportações.")
-
-st.markdown("---")
-st.subheader("📘 Normas de Referência")
-st.markdown("""
-- **NBR 5738** – Concreto: Procedimento para moldagem e cura de corpos de prova
-- **NBR 5739** – Concreto: Ensaio de compressão de corpos de prova cilíndricos
-- **NBR 12655** – Concreto de cimento Portland: Preparo, controle e recebimento
-- **NBR 7215** – Cimento Portland: Determinação da resistência à compressão
-""")
-st.markdown(
-    """
-    <div style="text-align:center; font-size:18px; font-weight:600; opacity:.9; margin-top:10px;">
-      Sistema desenvolvido por IA e pela Habisolute Engenharia
-    </div>
-    """,
-    unsafe_allow_html=True
-)
+                            zg.writestr("grafico1_real.png", bu

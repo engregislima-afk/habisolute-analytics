@@ -734,6 +734,118 @@ def _render_interactive_crosshair(fig):
     })
 
 
+def _grafico_tecnologico_pdf(fig, largura_util, altura_max=430):
+    """Exporta cópia estática no estilo grafite da tela, sem alterar os dados.
+
+    Usa apenas Matplotlib/ReportLab, sem dependência de Kaleido ou navegador.
+    A legenda se adapta à quantidade de séries e a proporção é preservada.
+    """
+    import copy
+    import math
+    from matplotlib.collections import PolyCollection, LineCollection
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.font_manager import FontProperties
+
+    f = copy.deepcopy(fig)
+    try:
+        FigureCanvasAgg(f)
+        bg, panel, text = "#383D40", "#464B4F", "#E8ECEF"
+        palette = ["#38BDF8", "#FB923C", "#34D399", "#A78BFA",
+                   "#F472B6", "#FACC15", "#60A5FA"]
+        f.patch.set_facecolor(bg)
+        largura = max(1.0, float(largura_util) - 12.0)
+        fw = largura / 72.0
+        f.set_size_inches(fw, 3.65)
+        for ax in f.axes:
+            ax.set_facecolor(panel)
+            ax.title.set_color(text)
+            ax.title.set_fontsize(10.5)
+            ax.title.set_fontweight("bold")
+            ax.xaxis.label.set_color(text)
+            ax.yaxis.label.set_color(text)
+            ax.xaxis.label.set_fontsize(9)
+            ax.yaxis.label.set_fontsize(9)
+            ax.xaxis.label.set_text(ax.get_xlabel().upper())
+            ax.yaxis.label.set_text(ax.get_ylabel().upper().replace("MPA", "MPa"))
+            ax.tick_params(axis="both", colors=text, labelsize=8, length=3, width=.6)
+            for spine in ax.spines.values():
+                spine.set_color("#9BA3A6")
+                spine.set_linewidth(.65)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.grid(True, which="major", color="#CDD4D7", alpha=.15,
+                    linestyle="-", linewidth=.55)
+            ax.set_axisbelow(True)
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=9))
+            for index, line in enumerate(ax.get_lines()):
+                low = str(line.get_label() or "").lower()
+                is_fck = "fck" in low or "projeto" in low
+                is_mean = "média" in low or "media" in low
+                is_est = "estim" in low or "curva estimada" in low
+                cor = ("#FB7185" if is_fck else "#38BDF8" if is_mean else
+                       "#FB923C" if is_est else palette[index % len(palette)])
+                line.set_color(cor)
+                line.set_alpha(1)
+                line.set_linewidth(1.75 if is_fck or is_mean else 1.25)
+                if is_fck:
+                    line.set_linestyle(":")
+                elif is_mean:
+                    line.set_marker("D")
+                if line.get_marker() not in (None, "None", "none", "", " "):
+                    line.set_markersize(4.1 if is_mean else 3.6)
+                    line.set_markerfacecolor(cor)
+                    line.set_markeredgecolor("#E7E9EB")
+                    line.set_markeredgewidth(.55)
+            for coll in ax.collections:
+                if isinstance(coll, PolyCollection):
+                    coll.set_facecolor("#38BDF8")
+                    coll.set_edgecolor("none")
+                    coll.set_alpha(.12)
+                elif isinstance(coll, LineCollection):
+                    coll.set_color("#C4D0D6")
+                    coll.set_alpha(.55)
+            for t in ax.texts:
+                t.set_color(text)
+                t.set_fontsize(8)
+                t.set_fontweight("bold")
+            ax.margins(x=.045, y=.12)
+            old = ax.get_legend()
+            if old is not None:
+                old.remove()
+            handles, labels = ax.get_legend_handles_labels()
+            unique = dict(zip(labels, handles))
+            # Mede a legenda para não cortar nomes de CP nem a referência de FCK.
+            font = FontProperties(size=7.2)
+            renderer = f.canvas.get_renderer()
+            max_label_pt = max((renderer.get_text_width_height_descent(
+                lab, font, False)[0] * 72 / f.dpi for lab in unique), default=0)
+            cols = max(1, min(len(unique) or 1, 8,
+                              int((largura - 24) / (max_label_pt + 27))))
+            rows = math.ceil(len(unique) / cols)
+            legend_h = rows * .155 + .13 if rows else .0
+            # Área de plotagem larga; espaço extra para legendas maiores.
+            fh = 3.05 + legend_h
+            f.set_size_inches(fw, fh)
+            f.subplots_adjust(left=min(.19, .66/fw), right=1-.14/fw,
+                              top=1-.35/fh, bottom=(.50+legend_h)/fh)
+            if unique:
+                f.legend(list(unique.values()), list(unique.keys()), loc="lower center",
+                         bbox_to_anchor=(.5, .07/fh), ncol=cols, frameon=False,
+                         labelcolor=text, fontsize=7.2, handlelength=1.7,
+                         handletextpad=.4, columnspacing=1.0, labelspacing=.45)
+        buf = io.BytesIO()
+        f.savefig(buf, format="png", dpi=300, facecolor=bg, edgecolor=bg)
+        buf.seek(0)
+        img = RLImage(buf)
+        escala = min(largura / float(img.imageWidth), float(altura_max) / float(img.imageHeight))
+        img.drawWidth = float(img.imageWidth) * escala
+        img.drawHeight = float(img.imageHeight) * escala
+        img.hAlign = "CENTER"
+        return img
+    finally:
+        plt.close(f)
+
+
 def render_screen_chart(fig, title: str, subtitle: str = "", tag: str = "ANÁLISE"):
     """Renderização tecnológica somente na tela; o figure original continua intacto para PDFs/exportações."""
     import copy
@@ -877,7 +989,7 @@ def render_screen_chart(fig, title: str, subtitle: str = "", tag: str = "ANÁLIS
                     t.set_color("#DDEBFA")
                     t.set_fontsize(9)
 
-        # A imagem Matplotlib continua sendo a fonte dos PDFs e downloads.
+        # A figura Matplotlib continua sendo a fonte dos PDFs e downloads; o PDF tem estilo grafite próprio.
         # Na tela, Plotly habilita mira interativa com guias até os eixos.
         try:
             _render_interactive_crosshair(fscreen)
@@ -4479,9 +4591,7 @@ if uploaded_files:
                 story.append(t2); story.append(Spacer(1, 10))
 
             def _img_from_fig_pdf(_fig, w=620, h=420):
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
-                _fig.savefig(tmp.name, dpi=200, bbox_inches="tight")
-                return RLImage(tmp.name, width=w, height=h)
+                return _grafico_tecnologico_pdf(_fig, doc.width, min(float(h), doc.height - 20))
 
             # >>>>>> NOVO: no básico entra SÓ o Gráfico 1
             if include_graphs:
@@ -4976,15 +5086,7 @@ if uploaded_files:
                 if fig is None:
                     return
                 try:
-                    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
-                    tmp.close()
-                    fig.savefig(tmp.name, dpi=180, bbox_inches="tight")
-                    img = RLImage(tmp.name)
-                    max_w = doc.width * 0.88
-                    max_h = 260
-                    ratio = min(max_w / float(img.imageWidth), max_h / float(img.imageHeight))
-                    img.drawWidth = float(img.imageWidth) * ratio
-                    img.drawHeight = float(img.imageHeight) * ratio
+                    img = _grafico_tecnologico_pdf(fig, doc.width, min(430, doc.height - 20))
                     story.append(img)
                     story.append(Spacer(1, 8))
                 except Exception:

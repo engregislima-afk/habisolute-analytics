@@ -1,4 +1,4 @@
-# app.py — Habisolute Analytics | idades de ruptura dinâmicas (08/12/2026)
+# app.py — Habisolute Analytics | séries independentes de argamassa (22/12/2026)
 
 import io, re, json, base64, tempfile, zipfile, hashlib
 from datetime import datetime
@@ -734,118 +734,6 @@ def _render_interactive_crosshair(fig):
     })
 
 
-def _grafico_tecnologico_pdf(fig, largura_util, altura_max=430):
-    """Exporta cópia estática no estilo grafite da tela, sem alterar os dados.
-
-    Usa apenas Matplotlib/ReportLab, sem dependência de Kaleido ou navegador.
-    A legenda se adapta à quantidade de séries e a proporção é preservada.
-    """
-    import copy
-    import math
-    from matplotlib.collections import PolyCollection, LineCollection
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.font_manager import FontProperties
-
-    f = copy.deepcopy(fig)
-    try:
-        FigureCanvasAgg(f)
-        bg, panel, text = "#383D40", "#464B4F", "#E8ECEF"
-        palette = ["#38BDF8", "#FB923C", "#34D399", "#A78BFA",
-                   "#F472B6", "#FACC15", "#60A5FA"]
-        f.patch.set_facecolor(bg)
-        largura = max(1.0, float(largura_util) - 12.0)
-        fw = largura / 72.0
-        f.set_size_inches(fw, 3.65)
-        for ax in f.axes:
-            ax.set_facecolor(panel)
-            ax.title.set_color(text)
-            ax.title.set_fontsize(10.5)
-            ax.title.set_fontweight("bold")
-            ax.xaxis.label.set_color(text)
-            ax.yaxis.label.set_color(text)
-            ax.xaxis.label.set_fontsize(9)
-            ax.yaxis.label.set_fontsize(9)
-            ax.xaxis.label.set_text(ax.get_xlabel().upper())
-            ax.yaxis.label.set_text(ax.get_ylabel().upper().replace("MPA", "MPa"))
-            ax.tick_params(axis="both", colors=text, labelsize=8, length=3, width=.6)
-            for spine in ax.spines.values():
-                spine.set_color("#9BA3A6")
-                spine.set_linewidth(.65)
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.grid(True, which="major", color="#CDD4D7", alpha=.15,
-                    linestyle="-", linewidth=.55)
-            ax.set_axisbelow(True)
-            ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=9))
-            for index, line in enumerate(ax.get_lines()):
-                low = str(line.get_label() or "").lower()
-                is_fck = "fck" in low or "projeto" in low
-                is_mean = "média" in low or "media" in low
-                is_est = "estim" in low or "curva estimada" in low
-                cor = ("#FB7185" if is_fck else "#38BDF8" if is_mean else
-                       "#FB923C" if is_est else palette[index % len(palette)])
-                line.set_color(cor)
-                line.set_alpha(1)
-                line.set_linewidth(1.75 if is_fck or is_mean else 1.25)
-                if is_fck:
-                    line.set_linestyle(":")
-                elif is_mean:
-                    line.set_marker("D")
-                if line.get_marker() not in (None, "None", "none", "", " "):
-                    line.set_markersize(4.1 if is_mean else 3.6)
-                    line.set_markerfacecolor(cor)
-                    line.set_markeredgecolor("#E7E9EB")
-                    line.set_markeredgewidth(.55)
-            for coll in ax.collections:
-                if isinstance(coll, PolyCollection):
-                    coll.set_facecolor("#38BDF8")
-                    coll.set_edgecolor("none")
-                    coll.set_alpha(.12)
-                elif isinstance(coll, LineCollection):
-                    coll.set_color("#C4D0D6")
-                    coll.set_alpha(.55)
-            for t in ax.texts:
-                t.set_color(text)
-                t.set_fontsize(8)
-                t.set_fontweight("bold")
-            ax.margins(x=.045, y=.12)
-            old = ax.get_legend()
-            if old is not None:
-                old.remove()
-            handles, labels = ax.get_legend_handles_labels()
-            unique = dict(zip(labels, handles))
-            # Mede a legenda para não cortar nomes de CP nem a referência de FCK.
-            font = FontProperties(size=7.2)
-            renderer = f.canvas.get_renderer()
-            max_label_pt = max((renderer.get_text_width_height_descent(
-                lab, font, False)[0] * 72 / f.dpi for lab in unique), default=0)
-            cols = max(1, min(len(unique) or 1, 8,
-                              int((largura - 24) / (max_label_pt + 27))))
-            rows = math.ceil(len(unique) / cols)
-            legend_h = rows * .155 + .13 if rows else .0
-            # Área de plotagem larga; espaço extra para legendas maiores.
-            fh = 3.05 + legend_h
-            f.set_size_inches(fw, fh)
-            f.subplots_adjust(left=min(.19, .66/fw), right=1-.14/fw,
-                              top=1-.35/fh, bottom=(.50+legend_h)/fh)
-            if unique:
-                f.legend(list(unique.values()), list(unique.keys()), loc="lower center",
-                         bbox_to_anchor=(.5, .07/fh), ncol=cols, frameon=False,
-                         labelcolor=text, fontsize=7.2, handlelength=1.7,
-                         handletextpad=.4, columnspacing=1.0, labelspacing=.45)
-        buf = io.BytesIO()
-        f.savefig(buf, format="png", dpi=300, facecolor=bg, edgecolor=bg)
-        buf.seek(0)
-        img = RLImage(buf)
-        escala = min(largura / float(img.imageWidth), float(altura_max) / float(img.imageHeight))
-        img.drawWidth = float(img.imageWidth) * escala
-        img.drawHeight = float(img.imageHeight) * escala
-        img.hAlign = "CENTER"
-        return img
-    finally:
-        plt.close(f)
-
-
 def render_screen_chart(fig, title: str, subtitle: str = "", tag: str = "ANÁLISE"):
     """Renderização tecnológica somente na tela; o figure original continua intacto para PDFs/exportações."""
     import copy
@@ -989,7 +877,7 @@ def render_screen_chart(fig, title: str, subtitle: str = "", tag: str = "ANÁLIS
                     t.set_color("#DDEBFA")
                     t.set_fontsize(9)
 
-        # A figura Matplotlib continua sendo a fonte dos PDFs e downloads; o PDF tem estilo grafite próprio.
+        # A imagem Matplotlib continua sendo a fonte dos PDFs e downloads.
         # Na tela, Plotly habilita mira interativa com guias até os eixos.
         try:
             _render_interactive_crosshair(fscreen)
@@ -1416,8 +1304,8 @@ def _inferir_material_certificado(cp: str = "", norma_texto: str = "", local_tex
     Regras principais:
     - CP iniciado por A (ex.: A562) = Argamassa.
     - Texto/norma com graute/garute/grauteamento = Graute.
-    - CP numérico (ex.: 045.172) = Concreto, exceto quando o bloco/local indicar Graute.
-    - Norma NBR 13279 ou texto de argamassa = Argamassa quando não houver CP numérico.
+    - Norma NBR 13279 ou local explicitamente de argamassa = Argamassa, inclusive com CP numérico.
+    - CP numérico sem indicação de argamassa ou graute = Concreto.
     - Demais casos = Concreto.
     """
     cp_s = str(cp or "").strip().upper()
@@ -1433,7 +1321,11 @@ def _inferir_material_certificado(cp: str = "", norma_texto: str = "", local_tex
     if "graute" in base_s or "garute" in base_s or "grauteamento" in base_s or "garuteamento" in base_s:
         return "Graute"
 
-    # CP numérico é tratado como concreto, salvo regra de graute acima.
+    # A norma explícita do certificado também identifica argamassa com CP numérico.
+    if "13279" in base_s or "argamassa" in local_s:
+        return "Argamassa"
+
+    # CP numérico é tratado como concreto, salvo evidência explícita acima.
     if re.fullmatch(r"\d{3,6}(?:\.\d{3})?", cp_s):
         return "Concreto"
 
@@ -1441,6 +1333,9 @@ def _inferir_material_certificado(cp: str = "", norma_texto: str = "", local_tex
     if "13279" in base_s or "argamassa" in base_s:
         return "Argamassa"
 
+    if "5739" in norma_s or "concreto" in norma_s:
+        # A NBR 5739 também é usada para graute no sistema; preservar material explícito.
+        return "Graute" if _normalizar_material(fallback) == "Graute" else "Concreto"
     return _normalizar_material(fallback)
 
 
@@ -1535,6 +1430,77 @@ def _argamassa_tipo_ensaio() -> str:
     return tipo if tipo in ("Compressão axial", "Tração na flexão") else "Compressão axial"
 
 
+def _texto_campo(valor) -> str:
+    if valor is None or pd.isna(valor):
+        return ""
+    txt = str(valor).strip()
+    return "" if txt.casefold() in ("", "nan", "none", "null", "—") else txt
+
+
+def _referencia_argamassa(df: pd.DataFrame) -> str:
+    """Transcreve os campos de origem; nunca converte faixa em FCK único."""
+    if df is None or df.empty:
+        return "Não informada"
+    r = df.iloc[0]
+    nominal = _to_float_or_none(r.get("Fck Projeto"))
+    faixa = _texto_campo(r.get("Faixa informada (MPa)"))
+    partes = []
+    if nominal is not None:
+        partes.append(f"Campo FCK: {_format_float_label(nominal)} MPa")
+    else:
+        partes.append("Campo FCK: não informado")
+    if faixa:
+        partes.append(f"Observações: {faixa} MPa")
+    return " | ".join(partes)
+
+
+def _comparar_referencia_argamassa(media, primeira) -> str:
+    """Comparação descritiva, independente do critério DAM; não é aprovação."""
+    if media is None or pd.isna(media):
+        return "Sem média"
+    minimo = _to_float_or_none(primeira.get("Faixa mínima (MPa)"))
+    maximo = _to_float_or_none(primeira.get("Faixa máxima (MPa)"))
+    nominal = _to_float_or_none(primeira.get("Fck Projeto"))
+    partes = []
+    if minimo is not None and maximo is not None:
+        partes.append("Abaixo da faixa informada" if media < minimo else
+                      "Acima da faixa informada" if media > maximo else "Dentro da faixa informada")
+    if nominal is not None:
+        partes.append("Média abaixo do valor nominal" if media < nominal else "Média ≥ valor nominal")
+    return " | ".join(partes) or "Referência não informada"
+
+
+def _chave_serie_argamassa(row) -> str:
+    # A chave inclui as fontes para não misturar o mesmo CP em certificados distintos.
+    return json.dumps([_texto_campo(row.get(c)) for c in
+        ("Arquivo", "Obra", "Relatório", "CP", "Local", "Nota Fiscal")],
+        ensure_ascii=False)
+
+
+def _rotulo_serie_argamassa(df: pd.DataFrame) -> str:
+    if df is None or df.empty:
+        return "Argamassa"
+    r = df.iloc[0]
+    return f"Rel. {_texto_campo(r.get('Relatório')) or '—'} | CP {_texto_campo(r.get('CP')) or '—'} | {_texto_campo(r.get('Local')) or 'Local não informado'}"
+
+
+def _grupos_analise(df_base: pd.DataFrame):
+    """Concreto/graute por material/FCK; argamassa por série rastreável."""
+    if df_base is None or df_base.empty:
+        return []
+    base = df_base.copy()
+    if "Fck Projeto" not in base:
+        base["Fck Projeto"] = float("nan")
+    base["_FckLabel"] = base["Fck Projeto"].apply(_normalize_fck_label)
+    base["_SerieArgamassa"] = [
+        _chave_serie_argamassa(r) if str(r.get("Material")).casefold() == "argamassa" else ""
+        for _, r in base.iterrows()
+    ]
+    return [(key, grp.drop(columns=["_FckLabel", "_SerieArgamassa"]).copy())
+            for key, grp in base.groupby(["Material", "_FckLabel", "_SerieArgamassa"],
+                                         sort=False, dropna=False)]
+
+
 def calcular_evidencias_argamassa(df_base: pd.DataFrame, tipo_ensaio: Optional[str] = None) -> pd.DataFrame:
     """Evidências rastreáveis da NBR 13279:2005 (itens 6.1-6.5 e 7d).
 
@@ -1546,7 +1512,8 @@ def calcular_evidencias_argamassa(df_base: pd.DataFrame, tipo_ensaio: Optional[s
       2 resultados na flexão ou 4 na compressão.
     """
     colunas = [
-        "Arquivo", "Obra", "Relatório", "Nota Fiscal", "Idade (dias)", "Ensaio", "CP(s)",
+        "Arquivo", "Obra", "Relatório", "Nota Fiscal", "Local", "Idade (dias)", "Ensaio", "CP(s)",
+        "Referência informada", "Comparação informativa", "Observações",
         "Resultados individuais (MPa)", "Média (MPa)",
         "Desvio absoluto máximo (MPa)", "DAM inicial (MPa)",
         "Limite DAM (MPa)", "n inicial", "n válido", "Descartados (*)",
@@ -1565,8 +1532,8 @@ def calcular_evidencias_argamassa(df_base: pd.DataFrame, tipo_ensaio: Optional[s
     n_esperado = 3 if flexao else 6
     n_minimo = 2 if flexao else 4
 
-    # Nunca combinar silenciosamente notas fiscais/relatórios/idades diferentes.
-    grupo = [c for c in ("Arquivo", "Obra", "Relatório", "Nota Fiscal", "Idade (dias)") if c in df.columns]
+    # Nunca combinar séries de CPs, locais, notas, certificados ou idades diferentes.
+    grupo = [c for c in ("Arquivo", "Obra", "Relatório", "CP", "Local", "Nota Fiscal", "Idade (dias)") if c in df.columns]
     df["Resistência (MPa)"] = pd.to_numeric(df["Resistência (MPa)"], errors="coerce")
     df["Idade (dias)"] = pd.to_numeric(df["Idade (dias)"], errors="coerce")
     df = df.dropna(subset=["Resistência (MPa)", "Idade (dias)"])
@@ -1636,6 +1603,10 @@ def calcular_evidencias_argamassa(df_base: pd.DataFrame, tipo_ensaio: Optional[s
             "Obra": campo("Obra"),
             "Relatório": campo("Relatório"),
             "Nota Fiscal": campo("Nota Fiscal"),
+            "Local": campo("Local"),
+            "Referência informada": _referencia_argamassa(sub),
+            "Comparação informativa": _comparar_referencia_argamassa(media_final, primeira),
+            "Observações": campo("Observações"),
             "Idade (dias)": int(primeira["Idade (dias)"]),
             "Ensaio": tipo,
             "CP(s)": "; ".join(dict.fromkeys(sub["CP"].astype(str).tolist())),
@@ -1672,7 +1643,7 @@ def _argamassa_pdf_flowables(df_base: pd.DataFrame, styles, largura_util: float)
     item = "6.4" if "flexão" in tipo.casefold() else "6.5"
     conteudo.append(Paragraph(
         f"Ensaio selecionado: <b>{xml_escape(tipo)}</b>. "
-        f"Resultados por certificado, nota fiscal e idade; itens 6.1, 6.2, 6.3, {item} e 7(d).",
+        f"Resultados independentes por certificado, CP, local, nota fiscal e idade; itens 6.1, 6.2, 6.3, {item} e 7(d). Válido refere-se ao DAM da série, não à resistência especificada.",
         styles["Normal"],
     ))
     # Indicadores permanecem na dashboard. No PDF, a abertura da seção de
@@ -1682,12 +1653,15 @@ def _argamassa_pdf_flowables(df_base: pd.DataFrame, styles, largura_util: float)
         fontName="Helvetica-Bold", fontSize=7.2, leading=8.4, alignment=TA_CENTER)
     estilo_cel = ParagraphStyle("argamassa_cel", parent=styles["Normal"],
         fontName="Helvetica", fontSize=7, leading=8.4, alignment=TA_LEFT, wordWrap="CJK")
-    nomes = ["Relatório", "NF", "Idade", "Individuais (MPa)",
-             "Média (MPa)", "DAM (MPa)", "n válido", "Situação"]
-    colunas = ["Relatório", "Nota Fiscal", "Idade (dias)",
+    evidencias = evidencias.copy()
+    evidencias["Série / local"] = evidencias["Relatório"] + " | " + evidencias["CP(s)"] + " | " + evidencias["Local"]
+    evidencias["Referência / comparação"] = evidencias["Referência informada"] + " | " + evidencias["Comparação informativa"]
+    nomes = ["Série / local", "NF", "Idade", "Individuais (MPa)",
+             "Média (MPa)", "DAM (MPa)", "n válido", "Situação DAM", "Referência / comparação"]
+    colunas = ["Série / local", "Nota Fiscal", "Idade (dias)",
                "Resultados individuais (MPa)", "Média (MPa)",
-               "Desvio absoluto máximo (MPa)", "n válido", "Situação normativa"]
-    pesos = [0.7, 0.75, 0.55, 3.5, 0.75, 0.75, 0.55, 2.2]
+               "Desvio absoluto máximo (MPa)", "n válido", "Situação normativa", "Referência / comparação"]
+    pesos = [1.8, 0.65, 0.5, 2.65, 0.75, 0.75, 0.55, 1.45, 2.5]
     widths = [largura_util * peso / sum(pesos) for peso in pesos]
     linha_cab = [Paragraph(xml_escape(n), estilo_cab) for n in nomes]
     linhas = [linha_cab]
@@ -1727,7 +1701,7 @@ def _argamassa_pdf_flowables(df_base: pd.DataFrame, styles, largura_util: float)
         "DAM = maior diferença absoluta entre resistência individual e média da série; "
         "(*) valor desconsiderado no recálculo. Valores individuais em 0,01 MPa; "
         "média e DAM em 0,1 MPa. "
-        "Situação: Válido quando a série atende ao limite.",
+        "Situação DAM: Válido quando a série completa atende ao critério aplicado. Comparação de resistência é informativa, não é aprovação normativa.",
         styles["Normal"],
     ))
     return conteudo
@@ -1870,8 +1844,8 @@ def _render_argamassa_evidencias_tela(df_base: pd.DataFrame) -> pd.DataFrame:
     sugestoes = int(status.eq("Sugestão refazer o ensaio").sum())
     conferir = int(status.eq("Conferir dados").sum())
     cards = [
-        ("Séries analisadas", len(dados), "#FF9A57", "certificados / idades"),
-        ("Válido", validos, "#4ADE80", "critério normativo atendido"),
+        ("Séries analisadas", len(dados), "#FF9A57", "CPs / locais / idades"),
+        ("Válido (DAM)", validos, "#4ADE80", "critério de dispersão atendido"),
         ("Sugestão refazer", sugestoes, "#FDA4AF", "avaliar com responsável técnico"),
         ("Conferir dados", conferir, "#FCD34D", "série parcial ou agrupamento"),
     ]
@@ -1902,11 +1876,12 @@ def _render_argamassa_evidencias_tela(df_base: pd.DataFrame) -> pd.DataFrame:
     if filtro_idade != "Todas as idades":
         visiveis = visiveis[visiveis["Idade (dias)"].eq(int(filtro_idade))]
 
-    st.markdown('<div class="qa-v5-subtitle">Situação por certificado e idade</div>', unsafe_allow_html=True)
+    st.markdown('<div class="qa-v5-subtitle">Situação por certificado, CP, local e idade</div>', unsafe_allow_html=True)
     st.caption(f"Mostrando {len(visiveis)} de {len(dados)} série(s). Os indicadores acima consideram todo o conjunto analisado.")
-    colunas = ["Obra", "Relatório", "Nota Fiscal", "CP(s)", "Idade (dias)",
+    colunas = ["Obra", "Relatório", "Nota Fiscal", "CP(s)", "Local", "Idade (dias)",
                "Ensaio", "Média (MPa)", "Desvio absoluto máximo (MPa)",
-               "Limite DAM (MPa)", "n válido", "Descartados (*)", "Situação normativa"]
+               "Limite DAM (MPa)", "n válido", "Descartados (*)", "Situação normativa",
+               "Referência informada", "Comparação informativa", "Observações"]
     exibir = visiveis[colunas].copy().rename(columns={"Situação normativa": "Situação"})
 
     if exibir.empty:
@@ -1933,7 +1908,7 @@ def _render_argamassa_evidencias_tela(df_base: pd.DataFrame) -> pd.DataFrame:
         st.markdown('<div class="qa-v5-subtitle">Detalhamento e dispersão da série</div>', unsafe_allow_html=True)
         def _nome_serie(i):
             r = visiveis.loc[i]
-            return (f"{r['Obra']} | Rel. {r['Relatório']} | CP {r['CP(s)']} | "
+            return (f"{r['Obra']} | Rel. {r['Relatório']} | CP {r['CP(s)']} | {r['Local']} | "
                     f"{r['Idade (dias)']} dias | {r['Situação normativa']}")
         opcoes = list(visiveis.index)
         selecao = st.selectbox("Selecionar série para detalhar", opcoes,
@@ -1954,7 +1929,11 @@ def _render_argamassa_evidencias_tela(df_base: pd.DataFrame) -> pd.DataFrame:
         elif estado == "Conferir dados":
             st.info("Conferir dados: a série não permite avaliação normativa conclusiva.")
         else:
-            st.success("Válido — a série atende ao critério normativo aplicado.")
+            st.success("Válido — a série atende ao critério de DAM aplicado; não equivale à aprovação da resistência especificada.")
+        st.caption(str(selecionada["Referência informada"]))
+        st.info("Comparação informativa: " + str(selecionada["Comparação informativa"]))
+        if selecionada["Observações"] != "—":
+            st.caption("Observações do certificado: " + str(selecionada["Observações"]))
         if not leituras.empty:
             try:
                 grafico = _argamassa_grafico_dispersao(selecionada, leituras)
@@ -2424,6 +2403,9 @@ def extrair_dados_certificado(uploaded_file):
     relatorio_atual = None
     fck_por_relatorio: Dict[str, List[float]] = {}
     fck_valores_globais: List[float] = []
+    fck_explicitamente_vazio = set()
+    observacoes_por_relatorio: Dict[str, str] = {}
+    faixa_por_relatorio: Dict[str, Tuple[float, float]] = {}
     material_por_relatorio: Dict[str, str] = {}
     norma_por_relatorio: Dict[str, str] = {}
     corpo_por_relatorio: Dict[str, str] = {}
@@ -2437,6 +2419,10 @@ def extrair_dados_certificado(uploaded_file):
         m_data = data_regex.search(sline)
         if m_data and data_relatorio == "NÃO IDENTIFICADA":
             data_relatorio = m_data.group()
+        m_mat = re.match(r"(?i)^Material:\s*(Argamassa|Graute|Garute|Concreto)\b", sline)
+        if m_mat:
+            material_contexto = _normalizar_material(m_mat.group(1))
+            norma_contexto = ""
         if re.search(r"(?i)Norma\s+NBR", sline):
             norma_contexto = sline.strip()
             material_contexto = _inferir_material_certificado("", norma_contexto, "", material_contexto)
@@ -2459,16 +2445,37 @@ def extrair_dados_certificado(uploaded_file):
             material_por_relatorio[relatorio_atual] = mat_rel
             norma_por_relatorio[relatorio_atual] = _norma_por_material(mat_rel)
             corpo_por_relatorio[relatorio_atual] = _dimensao_cp_por_material(mat_rel)
-        if "fck" in sline.lower():
-            valores_fck = _extract_fck_values(sline)
-            if valores_fck:
-                if relatorio_atual:
+        m_obs = re.match(r"(?i)^Observa[çc][õo]es?\s*:\s*(.*)$", sline)
+        if m_obs and relatorio_atual:
+            obs = m_obs.group(1).strip()
+            observacoes_por_relatorio[relatorio_atual] = obs
+            m_faixa = re.search(r"(?i)\bfck\s*(?:de\s*)?[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:a|até|ate|[-–])\s*(\d+(?:[.,]\d+)?)\s*mpa\b", obs)
+            if m_faixa:
+                lo, hi = (float(v.replace(",", ".")) for v in m_faixa.groups())
+                if 0 < lo <= hi:
+                    faixa_por_relatorio[relatorio_atual] = (lo, hi)
+        # Somente o campo FCK do cabeçalho é valor nominal. Texto de observação
+        # jamais substitui esse campo; null/vazio não herda valor de outro relatório.
+        if re.match(r"(?i)^fck(?=\b|\d)", sline):
+            m_faixa = re.search(r"(?i)\bfck\s*(?:de\s*)?[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:a|até|ate|[-–])\s*(\d+(?:[.,]\d+)?)\s*mpa\b", sline)
+            m_nominal = re.match(r"(?i)^fck\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:mpa\b|$)", sline)
+            if m_faixa:
+                valores_fck = []
+            elif m_nominal:
+                valores_fck = [float(m_nominal.group(1).replace(",", "."))]
+            else:
+                valores_fck = _extract_fck_values(sline)
+            if relatorio_atual and m_faixa:
+                lo, hi = (float(v.replace(",", ".")) for v in m_faixa.groups())
+                if 0 < lo <= hi:
+                    faixa_por_relatorio[relatorio_atual] = (lo, hi)
+            if relatorio_atual:
+                if len(valores_fck) == 1:
                     fck_por_relatorio.setdefault(relatorio_atual, []).extend(valores_fck)
                 else:
-                    fck_valores_globais.extend(valores_fck)
-                if not isinstance(fck_projeto, (int, float)):
-                    try: fck_projeto = float(valores_fck[0])
-                    except Exception: pass
+                    fck_explicitamente_vazio.add(relatorio_atual)
+            elif len(valores_fck) == 1:
+                fck_valores_globais.extend(valores_fck)
 
     usina_nome = _limpa_usina_extra(_detecta_usina(linhas_todas))
     abat_nf_pdf, abat_obra_pdf = _detecta_abatimentos(linhas_todas)
@@ -2585,33 +2592,24 @@ def extrair_dados_certificado(uploaded_file):
     ])
 
     if not df.empty:
-        rel_map = {}
-        for rel, valores in fck_por_relatorio.items():
-            uniques = []
-            for valor in valores:
-                try: val_f = float(valor)
-                except Exception: continue
-                if val_f not in uniques: uniques.append(val_f)
-            if uniques: rel_map[rel] = uniques[0]
-
-        fallback_fck = None
-        if isinstance(fck_projeto, (int, float)):
-            fallback_fck = float(fck_projeto)
-        else:
-            candidatos = []
-            for valores in fck_por_relatorio.values(): candidatos.extend(valores)
-            candidatos.extend(fck_valores_globais)
-            for cand in candidatos:
-                try:
-                    fallback_fck = float(cand); break
-                except Exception:
-                    continue
-
-        if rel_map or fallback_fck is not None:
-            df["Relatório"] = df["Relatório"].astype(str)
-            df["Fck Projeto"] = df["Relatório"].map(rel_map)
-            if fallback_fck is not None:
-                df["Fck Projeto"] = df["Fck Projeto"].fillna(fallback_fck)
+        # Não propagar o primeiro FCK do arquivo para relatórios que não o declaram.
+        rel_map = {rel: vals[0] for rel, vals in fck_por_relatorio.items()
+                   if len(set(vals)) == 1 and rel not in fck_explicitamente_vazio}
+        global_fck = fck_valores_globais[0] if len(set(fck_valores_globais)) == 1 else None
+        df["Relatório"] = df["Relatório"].astype(str)
+        df["Fck Projeto"] = [rel_map.get(r, global_fck if r not in fck_explicitamente_vazio
+                                 and r not in fck_por_relatorio else None)
+                             for r in df["Relatório"]]
+        df["Observações"] = df["Relatório"].map(observacoes_por_relatorio).fillna("")
+        df["Faixa mínima (MPa)"] = df["Relatório"].map({r: v[0] for r, v in faixa_por_relatorio.items()})
+        df["Faixa máxima (MPa)"] = df["Relatório"].map({r: v[1] for r, v in faixa_por_relatorio.items()})
+        df["Faixa informada (MPa)"] = df["Relatório"].map({
+            r: f"{_format_float_label(lo)} a {_format_float_label(hi)}"
+            for r, (lo, hi) in faixa_por_relatorio.items()}).fillna("")
+        declarados = df["Fck Projeto"].dropna().unique()
+        # Só retorna um FCK global se todas as linhas possuírem o mesmo valor.
+        if len(declarados) == 1 and df["Fck Projeto"].notna().all():
+            fck_projeto = float(declarados[0])
 
     return df, obra, data_relatorio, fck_projeto
 
@@ -2949,6 +2947,8 @@ def unir_relatorio_basico_e_certificados(pdf_basico: bytes, arquivos_enviados, n
                 if not origem_certificado.pages:
                     raise ValueError("PDF sem páginas.")
                 for pagina in origem_certificado.pages:
+                    if "Relatório Técnico de Rompimento de Corpos de Prova" in (pagina.extract_text() or ""):
+                        break
                     pdf_unico.add_page(pagina)
             except Exception as exc:
                 raise ValueError(f"Não foi possível incluir '{nome}': {exc}") from exc
@@ -3146,8 +3146,12 @@ def render_overview_and_tables(df_view: pd.DataFrame, stats_cp_idade: pd.DataFra
     def _fmt_pct(v): return "--" if v is None else f"{v:.0f}%"
 
     fck_series_all = _pd.to_numeric(df_view["Fck Projeto"], errors="coerce").dropna()
-    fck_val = float(fck_series_all.mode().iloc[0]) if not fck_series_all.empty else None
+    fck_val = float(fck_series_all.mode().iloc[0]) if not fck_series_all.empty and not df_view["Material"].eq("Argamassa").all() else None
     KPIs = compute_exec_kpis(df_view, fck_val)
+    argamassa_overview = df_view["Material"].eq("Argamassa").all()
+    if argamassa_overview:
+        from html import escape as _escape_html
+        fck_label = _escape_html(_referencia_argamassa(df_view))
 
     n_relatorios = df_view["Relatório"].nunique()
     media_txt = "--" if KPIs["media"] is None else f"{KPIs['media']:.1f} MPa"
@@ -3168,7 +3172,7 @@ def render_overview_and_tables(df_view: pd.DataFrame, stats_cp_idade: pd.DataFra
         <div class="ov-kpis">
           <div class="ov-card"><div class="ov-label">Obra</div><div class="ov-value">{obra_label}</div><div class="ov-hint">Empreendimento analisado</div></div>
           <div class="ov-card"><div class="ov-label">Certificados</div><div class="ov-value">{data_label}</div><div class="ov-hint">Período selecionado</div></div>
-          <div class="ov-card"><div class="ov-label">FCK de projeto</div><div class="ov-value">{fck_label} MPa</div><div class="ov-hint">Resistência especificada</div></div>
+          <div class="ov-card"><div class="ov-label">{"Referência declarada" if argamassa_overview else "FCK de projeto"}</div><div class="ov-value">{fck_label}{"" if argamassa_overview else " MPa"}</div><div class="ov-hint">{"Sem aprovação por FCK" if argamassa_overview else "Resistência especificada"}</div></div>
           <div class="ov-card"><div class="ov-label">CPs ≥ FCK · 28d</div><div class="ov-value">{_fmt_pct(KPIs['pct28'])}</div><div class="ov-hint">Melhor resultado do par</div></div>
           <div class="ov-card"><div class="ov-label">CPs ≥ FCK · 63d</div><div class="ov-value">{_fmt_pct(KPIs['pct63'])}</div><div class="ov-hint">Melhor resultado do par</div></div>
           <div class="ov-card"><div class="ov-label">Relatórios</div><div class="ov-value">{n_relatorios}</div><div class="ov-hint">Documentos no filtro atual</div></div>
@@ -3248,7 +3252,7 @@ def build_technical_alert_snapshot(
     d["Idade (dias)"] = d["Idade (dias)"].astype(int)
 
     fck_s = _pd.to_numeric(d.get("Fck Projeto"), errors="coerce").dropna()
-    fck_val = float(fck_s.mode().iloc[0]) if not fck_s.empty else None
+    fck_val = float(fck_s.mode().iloc[0]) if not fck_s.empty and not d["Material"].eq("Argamassa").all() else None
 
     # Curva de referência: mantém exatamente a mesma lógica dos gráficos atuais.
     est_map = {}
@@ -3555,12 +3559,9 @@ if uploaded_files:
         if not df_i.empty:
             df_i["Data Certificado"] = data_i
             df_i["Obra"] = obra_i
-            if "Fck Projeto" in df_i.columns:
-                scalar_fck = _to_float_or_none(fck_i)
-                if scalar_fck is not None:
-                    df_i["Fck Projeto"] = pd.to_numeric(df_i["Fck Projeto"], errors="coerce").fillna(float(scalar_fck))
-            else:
+            if "Fck Projeto" not in df_i.columns:
                 df_i["Fck Projeto"] = fck_i
+            # Manter nulos por relatório; não preencher com o valor de outro bloco.
             df_i["Arquivo"] = getattr(f, "name", "arquivo.pdf")
             frames.append(df_i)
             log_event("file_parsed", {
@@ -3588,6 +3589,7 @@ if uploaded_files:
 
         if not df.empty:
             nf_rel = df.dropna(subset=["Nota Fiscal","Relatório"]).astype({"Relatório": str})
+            nf_rel = nf_rel[~nf_rel["Nota Fiscal"].astype(str).str.strip().str.upper().isin(["NA", "N/A", "NULL", "NONE", "NAN", "-", "—", ""])]
             nf_multi = (nf_rel.groupby(["Nota Fiscal"])["Relatório"].nunique().reset_index(name="n_rel"))
             viol_nf = nf_multi[nf_multi["n_rel"] > 1]["Nota Fiscal"].tolist()
             if viol_nf:
@@ -3681,21 +3683,31 @@ if uploaded_files:
             df_view = df_view[df_view["Material"] == material_selecionado].copy()
             st.caption("O PDF conjunto inclui relatórios separados de todos os materiais dos filtros de relatório e período.")
 
-        # Gestão de múltiplos fck
-        df_view["_FckLabel"] = df_view["Fck Projeto"].apply(_normalize_fck_label)
-        fck_labels = list(dict.fromkeys(df_view["_FckLabel"]))
-        multiple_fck_detected = len(fck_labels) > 1
-        if multiple_fck_detected:
-            st.warning("Detectamos múltiplos fck no conjunto selecionado. Escolha qual deseja analisar.")
-            selected_fck_label = st.selectbox("fck para análise", fck_labels,
-                                              format_func=lambda lbl: lbl if lbl != "—" else "Não informado")
-            df_view = df_view[df_view["_FckLabel"] == selected_fck_label].copy()
+        # Argamassa: selecionar série para gráficos e tabelas sem misturar silos/CPs.
+        # O painel normativo permanece com todas as séries do material e período.
+        df_argamassa_painel = df_view[df_view["Material"].eq("Argamassa")].copy()
+        somente_argamassa = not df_view.empty and df_view["Material"].eq("Argamassa").all()
+        multiple_fck_detected = False
+        if somente_argamassa:
+            grupos_arg = _grupos_analise(df_view)
+            if len(grupos_arg) > 1:
+                st.info(f"{len(grupos_arg)} séries de argamassa identificadas. O painel de qualidade e o PDF conjunto incluem todas; os gráficos e tabelas detalhadas seguem a série selecionada.")
+                opcoes = list(range(len(grupos_arg)))
+                escolha = st.selectbox("Série de argamassa para análise detalhada", opcoes,
+                    format_func=lambda i: _rotulo_serie_argamassa(grupos_arg[i][1]) + " | " + _referencia_argamassa(grupos_arg[i][1]),
+                    key="serie_argamassa_analise")
+                df_view = grupos_arg[escolha][1]
         else:
-            selected_fck_label = fck_labels[0] if fck_labels else "—"
-        df_view = df_view.drop(columns=["_FckLabel"], errors="ignore")
+            df_view["_FckLabel"] = df_view["Fck Projeto"].apply(_normalize_fck_label)
+            fck_labels = list(dict.fromkeys(df_view["_FckLabel"]))
+            multiple_fck_detected = len(fck_labels) > 1
+            if multiple_fck_detected:
+                st.warning("Detectamos múltiplos fck no conjunto selecionado. Escolha qual deseja analisar.")
+                selected_fck_label = st.selectbox("fck para análise", fck_labels,
+                                                  format_func=lambda lbl: lbl if lbl != "—" else "Não informado")
+                df_view = df_view[df_view["_FckLabel"] == selected_fck_label].copy()
+            df_view = df_view.drop(columns=["_FckLabel"], errors="ignore")
 
-        # Recalcula material/norma/corpo de prova conforme o fck selecionado.
-        # Ex.: fck 6 = Argamassa, fck 25 = Concreto, fck 15 = Graute quando o bloco indicar graute.
         df_view = _atualizar_material_norma_linhas(df_view)
 
         if df_view.empty:
@@ -3746,7 +3758,7 @@ if uploaded_files:
         )
         st.markdown("<div id='quality-dashboard'></div>", unsafe_allow_html=True)
         # O quadro normativo é apresentado ANTES dos alertas, mapa de calor e gráficos.
-        evidencias_argamassa = _render_argamassa_evidencias_tela(df_view)
+        evidencias_argamassa = _render_argamassa_evidencias_tela(df_argamassa_painel)
 
         # ---------------------------------------------------------------
         # CENTRAL DE ALERTAS TÉCNICOS — leitura imediata antes das análises
@@ -3839,6 +3851,8 @@ if uploaded_files:
             float(fck_series_all_g.mode().iloc[0]) if not fck_series_all_g.empty else None
         )
 
+        if somente_argamassa:
+            fck_active = None
         stats_all_focus = df_plot.groupby("Idade (dias)")["Resistência (MPa)"].agg(mean="mean", std="std", count="count").reset_index()
 
         # === Gráfico 1
@@ -3987,7 +4001,7 @@ if uploaded_files:
 
         # usa o conjunto filtrado completo (df_view), não o df_plot
         fck_series_all = pd.to_numeric(df_view["Fck Projeto"], errors="coerce").dropna()
-        fck_active2 = float(fck_series_all.mode().iloc[0]) if not fck_series_all.empty else None
+        fck_active2 = float(fck_series_all.mode().iloc[0]) if not fck_series_all.empty and not somente_argamassa else None
 
         # MÉDIAS POR IDADE EM CIMA DE TODOS OS CPs VISÍVEIS
         mean_by_age_all = df_view.groupby("Idade (dias)")["Resistência (MPa)"].mean()
@@ -4172,7 +4186,7 @@ if uploaded_files:
 
             ordered_cols = cols_cp + [c for age in idades_interesse for c in _cols_age(age)] + ["Alerta Pares (Δ>2 MPa)"]
             pv = pv[ordered_cols]
-            pv_cp_status = _aplicar_status_argamassa_pv(pv, df_view, evidencias_argamassa)
+            pv_cp_status = _aplicar_status_argamassa_pv(pv, df_view)
 
             # O painel de FCK não avalia argamassa; o painel NBR 13279
             # acima já apresenta as situações e indicadores normativos.
@@ -4443,7 +4457,15 @@ if uploaded_files:
 
             story.append(Paragraph(f"Obra: {obra_label}", styles['Normal']))
             story.append(Paragraph(f"Período (datas dos certificados): {data_label}", styles['Normal']))
-            story.append(Paragraph(f"fck de projeto: {fck_label}", styles['Normal']))
+            if df["Material"].eq("Argamassa").all():
+                from xml.sax.saxutils import escape as _xml_escape
+                story.append(Paragraph(_xml_escape(_rotulo_serie_argamassa(df)), styles["Normal"]))
+                story.append(Paragraph(_xml_escape(_referencia_argamassa(df)), styles["Normal"]))
+                obs = _texto_campo(df.iloc[0].get("Observações"))
+                if obs:
+                    story.append(Paragraph("Observações: " + _xml_escape(obs), styles["Normal"]))
+            else:
+                story.append(Paragraph(f"fck de projeto: {fck_label}", styles['Normal']))
             story.append(Paragraph(f"Usina: {_usina_label_from_df(df)}", styles['Normal']))
             story.append(Paragraph(f"Abatimento de NF: {_abat_nf_header_label(df)}", styles['Normal']))
             story.append(Spacer(1, 8))
@@ -4591,7 +4613,9 @@ if uploaded_files:
                 story.append(t2); story.append(Spacer(1, 10))
 
             def _img_from_fig_pdf(_fig, w=620, h=420):
-                return _grafico_tecnologico_pdf(_fig, doc.width, min(float(h), doc.height - 20))
+                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
+                _fig.savefig(tmp.name, dpi=200, bbox_inches="tight")
+                return RLImage(tmp.name, width=w, height=h)
 
             # >>>>>> NOVO: no básico entra SÓ o Gráfico 1
             if include_graphs:
@@ -4969,8 +4993,7 @@ if uploaded_files:
                 return b""
 
             df_base = _atualizar_material_norma_linhas(df_base.copy())
-            df_base["_FckLabel"] = df_base["Fck Projeto"].apply(_normalize_fck_label)
-            grupos_material_fck = list(df_base.groupby(["Material", "_FckLabel"], sort=False, dropna=False))
+            grupos_material_fck = _grupos_analise(df_base)
 
             def _sort_fck_label(lbl):
                 try:
@@ -4989,7 +5012,7 @@ if uploaded_files:
 
             story = []
             story.append(Paragraph("<b>Habisolute Engenharia e Controle Tecnológico</b>", styles['Title']))
-            story.append(Paragraph("Relatório Técnico de Rompimento de Corpos de Prova — Agrupado por fck", styles['Heading2']))
+            story.append(Paragraph("Relatório Técnico de Rompimento de Corpos de Prova — Agrupado por material / série / fck", styles['Heading2']))
             story.append(Spacer(1, 8))
 
             norma_text_style = ParagraphStyle(
@@ -5086,7 +5109,15 @@ if uploaded_files:
                 if fig is None:
                     return
                 try:
-                    img = _grafico_tecnologico_pdf(fig, doc.width, min(430, doc.height - 20))
+                    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
+                    tmp.close()
+                    fig.savefig(tmp.name, dpi=180, bbox_inches="tight")
+                    img = RLImage(tmp.name)
+                    max_w = doc.width * 0.88
+                    max_h = 260
+                    ratio = min(max_w / float(img.imageWidth), max_h / float(img.imageHeight))
+                    img.drawWidth = float(img.imageWidth) * ratio
+                    img.drawHeight = float(img.imageHeight) * ratio
                     story.append(img)
                     story.append(Spacer(1, 8))
                 except Exception:
@@ -5172,7 +5203,7 @@ if uploaded_files:
 
             figs_to_close = []
             first_group = True
-            for (mat, lbl), grupo in sorted(grupos_material_fck, key=lambda item: (str(item[0][0]), _sort_fck_label(item[0][1]))):
+            for (mat, lbl, serie), grupo in sorted(grupos_material_fck, key=lambda item: (str(item[0][0]), _sort_fck_label(item[0][1]))):
                 df_g = grupo.drop(columns=["_FckLabel"], errors="ignore").copy()
                 if df_g.empty:
                     continue
@@ -5186,13 +5217,19 @@ if uploaded_files:
                     story.append(PageBreak())
                 first_group = False
 
-                if df_g["Material"].astype(str).str.casefold().eq("argamassa").all() and fck_g is None:
-                    story.append(Paragraph("<b>Argamassa — evidências NBR 13279:2005</b>", styles["Heading2"]))
+                if mat == "Argamassa":
+                    story.append(Paragraph("<b>Argamassa — " + _esc(_rotulo_serie_argamassa(df_g)) + "</b>", styles["Heading2"]))
                 else:
                     story.append(Paragraph(f"<b>{material_label} — Grupo fck {fck_label} MPa</b>", styles["Heading2"]))
                 story.append(Paragraph(f"Obra: {_obra_label_from_df_pdf(df_g)}", styles['Normal']))
                 story.append(Paragraph(f"Período (datas dos certificados): {_date_label_from_df_pdf(df_g)}", styles['Normal']))
-                story.append(Paragraph(f"fck de projeto: {fck_label}", styles['Normal']))
+                if mat == "Argamassa":
+                    story.append(Paragraph(_esc(_referencia_argamassa(df_g)), styles["Normal"]))
+                    obs = _texto_campo(df_g.iloc[0].get("Observações"))
+                    if obs:
+                        story.append(Paragraph("Observações: " + _esc(obs), styles["Normal"]))
+                else:
+                    story.append(Paragraph(f"fck de projeto: {fck_label}", styles['Normal']))
                 story.append(Paragraph(f"Usina: {_usina_label_from_df_group(df_g)}", styles['Normal']))
                 story.append(Paragraph(f"Abatimento de NF: {_abat_nf_header_label_group(df_g)}", styles['Normal']))
                 story.append(Spacer(1, 6))
@@ -5222,7 +5259,7 @@ if uploaded_files:
                 if fig_g is not None:
                     figs_to_close.append(fig_g)
                 _add_fig(fig_g)
-                pv_g = _aplicar_status_argamassa_pv(_pv_cp_status_pdf(df_g, fck_g), df_g)
+                pv_g = _aplicar_status_argamassa_pv(_pv_cp_status_pdf(df_g, None if mat == "Argamassa" else fck_g), df_g)
                 if pv_g is not None and not pv_g.empty:
                     story.append(Paragraph(_titulo_idades_cp(pv_g), styles["Heading3"]))
                     _add_pv_table(pv_g)
@@ -5250,13 +5287,10 @@ if uploaded_files:
         def gerar_basicos_separados(df_base):
             """PDFs independentes por material e resistência; nunca reutiliza gráficos mistos."""
             from pypdf import PdfReader, PdfWriter
-            base = df_base.copy()
-            base["_FckLabel"] = base["Fck Projeto"].apply(_normalize_fck_label)
             writer = PdfWriter()
             try:
-                for (material, label), grupo in base.groupby(["Material", "_FckLabel"], sort=True, dropna=False):
-                    g = grupo.drop(columns=["_FckLabel"]).copy()
-                    fck = _to_float_or_none(label)
+                for (material, label, serie), g in _grupos_analise(df_base):
+                    fck = None if material == "Argamassa" else _to_float_or_none(label)
                     fig = _fig_crescimento_pdf(g, None if material == "Argamassa" else fck)
                     try:
                         pv = _aplicar_status_argamassa_pv(_pv_cp_status_pdf(g, fck), g)
@@ -5327,11 +5361,11 @@ if uploaded_files:
                         pdf_agrupado_bytes = gerar_pdf_agrupado_por_fck(df_agrupado_base, report_mode)
                         file_name_agrupado = build_pdf_filename(df_agrupado_base, uploaded_files)
                         if file_name_agrupado.lower().endswith(".pdf"):
-                            file_name_agrupado = file_name_agrupado[:-4] + "_AGRUPADO_POR_FCK.pdf"
+                            file_name_agrupado = file_name_agrupado[:-4] + "_AGRUPADO_POR_GRUPO.pdf"
                         else:
-                            file_name_agrupado = file_name_agrupado + "_AGRUPADO_POR_FCK.pdf"
+                            file_name_agrupado = file_name_agrupado + "_AGRUPADO_POR_GRUPO.pdf"
                         st.download_button(
-                            "📚 Baixar PDF agrupado por fck",
+                            "📚 Baixar PDF agrupado por material / série / fck",
                             data=pdf_agrupado_bytes,
                             file_name=file_name_agrupado,
                             mime="application/pdf",
@@ -5378,7 +5412,7 @@ if uploaded_files:
                         file_name_basic = file_name_basic + "_BASICO.pdf"
 
                     st.download_button(
-                        "📄 BAIXAR RELATÓRIO BASICO",
+                        "📄 BAIXAR RELATÓRIO BÁSICO (seleção atual)",
                         data=pdf_basic_bytes,
                         file_name=file_name_basic,
                         mime="application/pdf",
@@ -5392,11 +5426,11 @@ if uploaded_files:
                             if "Arquivo" in df_view.columns else None
                         )
                         pdf_para_unir = pdf_basic_bytes
-                        if df_export_materiais["Material"].nunique() > 1 and not only_problem_mode:
+                        if len(_grupos_analise(df_export_materiais)) > 1 and not only_problem_mode:
                             pdf_para_unir = gerar_basicos_separados(df_export_materiais)
                             nomes_do_relatorio = df_export_materiais["Arquivo"].dropna().astype(str).unique().tolist()
-                            st.download_button("📄 BAIXAR RELATÓRIOS SEPARADOS (PDF)",
-                                data=pdf_para_unir, file_name=file_name_basic[:-4] + "_POR_MATERIAL.pdf",
+                            st.download_button("📄 BAIXAR TODOS OS RELATÓRIOS SEPARADOS (PDF)",
+                                data=pdf_para_unir, file_name=file_name_basic[:-4] + "_POR_GRUPO.pdf",
                                 mime="application/pdf", use_container_width=True,
                                 key="baixar_relatorios_por_material")
                         pdf_com_certificados, certificados_incluidos = unir_relatorio_basico_e_certificados(
@@ -5414,7 +5448,7 @@ if uploaded_files:
                             mime="application/pdf",
                             use_container_width=True,
                             key="baixar_certificado_e_relatorio_basico",
-                            help="Certificados originais primeiro, seguidos de relatórios básicos separados por material e resistência. No modo revisão, somente a seleção atual."
+                            help="Certificados originais primeiro; depois todos os grupos por material/FCK e as séries independentes de argamassa (CP/local). No modo revisão, somente a seleção atual."
                         )
                     except Exception as e:
                         st.warning(f"Não foi possível preparar o PDF conjunto: {e}")
@@ -5440,6 +5474,7 @@ if uploaded_files:
                     stats_cp_idade.to_excel(writer, sheet_name="Médias_DP", index=False)
                     if not evidencias_argamassa.empty:
                         evidencias_argamassa.to_excel(writer, sheet_name="Argamassa_NBR13279", index=False)
+                        df_argamassa_painel.to_excel(writer, sheet_name="Argamassa_Individuais", index=False)
                     comp_df = stats_all_full.rename(columns={"mean": "Média Real", "std": "DP Real", "count": "n"})
                     if 'est_df' in locals() and isinstance(est_df, pd.DataFrame) and (not est_df.empty):
                         comp_df = comp_df.merge(est_df.rename(columns={"Resistência (MPa)": "Estimado"}), on="Idade (dias)", how="outer").sort_values("Idade (dias)")
@@ -5459,6 +5494,7 @@ if uploaded_files:
                     z.writestr("Medias_DP.csv", stats_cp_idade.to_csv(index=False, sep=";"))
                     if not evidencias_argamassa.empty:
                         z.writestr("Argamassa_NBR13279.csv", evidencias_argamassa.to_csv(index=False, sep=";"))
+                        z.writestr("Argamassa_Individuais.csv", df_argamassa_painel.to_csv(index=False, sep=";"))
                     if 'est_df' in locals() and isinstance(est_df, pd.DataFrame) and (not est_df.empty):
                         z.writestr("Estimativas.csv", est_df.to_csv(index=False, sep=";"))
                     z.writestr("Comparacao.csv", comp_df.to_csv(index=False, sep=";"))
